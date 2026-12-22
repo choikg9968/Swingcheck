@@ -3,9 +3,9 @@
 **SwingCheck 3.9**를 GitHub Pages에서 바로 실행하는 모바일 웹 앱(PWA)입니다.
 스마트폰 브라우저에서 열고 "홈 화면에 추가"하면 앱처럼 전체 화면으로 동작합니다.
 
-- **라이브 URL**: <https://choikg9968.github.io/swingcheck/>
-- **저장소**: <https://github.com/choikg9968/swingcheck>
-- **피드백(안 맞아요 · 제보)**: 앱 안 `분석 › 스윙` 결과 화면의 `안 맞아요 · 제보` 버튼 → GitHub Issue 작성 화면이 자동으로 채워집니다. (<https://github.com/choikg9968/swingcheck/issues/new>)
+- **라이브 URL**: <https://choikg9968.github.io/Swingcheck/>
+- **저장소**: <https://github.com/choikg9968/Swingcheck>
+- **피드백(안 맞아요 · 제보)**: 앱 안 `분석 › 스윙` 결과 화면의 `안 맞아요 · 제보` 버튼 → GitHub Issue 작성 화면이 자동으로 채워집니다. (<https://github.com/choikg9968/Swingcheck/issues/new>)
 
 ---
 
@@ -44,7 +44,7 @@ https://choikg9968.github.io
 ```
 
 - JavaScript 키(공개용): `c69d361f5f5e76519c75f9a795a235e0`
-- 등록 후 `https://choikg9968.github.io/swingcheck/` 를 새로고침하면 배너가 사라지고 카카오맵이 표시됩니다. (전파에 수 분 걸릴 수 있습니다.)
+- 등록 후 `https://choikg9968.github.io/Swingcheck/` 를 새로고침하면 배너가 사라지고 카카오맵이 표시됩니다. (전파에 수 분 걸릴 수 있습니다.)
 - 로컬 테스트(`http://127.0.0.1:…`)는 도메인에 등록하지 않았으므로 폴백(OSM)으로 동작합니다.
 
 ### `안 맞아요 · 제보` 1탭 피드백 (백엔드 없음)
@@ -53,7 +53,7 @@ https://choikg9968.github.io
 GitHub Issue 작성 화면이 아래 형식의 제목·본문으로 미리 채워진 새 탭으로 열립니다.
 
 ```text
-https://github.com/choikg9968/swingcheck/issues/new?title=...[안 맞아요]...&body=...
+https://github.com/choikg9968/Swingcheck/issues/new?title=...[안 맞아요]...&body=...
 ```
 
 | 미리 채워지는 값 | 예 |
@@ -114,9 +114,9 @@ swingcheck-web/
 
 ## 배포 (GitHub Pages)
 
-- 브랜치 `main` / 루트 `/` → <https://choikg9968.github.io/swingcheck/>
+- 브랜치 `main` / 루트 `/` → <https://choikg9968.github.io/Swingcheck/>
 - 수동 배포: `git add -A && git commit -m "…" && git push origin main` → Pages 자동 빌드(보통 30~90초)
-- 상태 확인: `gh api repos/choikg9968/swingcheck/pages/builds/latest --jq .status`
+- 상태 확인: `gh api repos/choikg9968/Swingcheck/pages/builds/latest --jq .status`
 
 ---
 

@@ -1,8 +1,8 @@
 // 스윙 체크 웹 — '안 맞아요 · 제보' 1탭 피드백 버튼 (분석 › 표준 vs 내 스윙 화면)
 // 서버 없이 GitHub Issue 미리 채우기 URL 을 만든다:
-//   https://github.com/choikg9968/swingcheck/issues/new?title=...&body=...
+//   https://github.com/choikg9968/Swingcheck/issues/new?title=...&body=...
 // 담기는 값: 선택한 스윙 · 현재 프레임(ms) · 단계 · 뷰포트 크기 · user-agent · 실행 환경
-const REPO_ISSUE_NEW = "https://github.com/choikg9968/swingcheck/issues/new";
+const REPO_ISSUE_NEW = "https://github.com/choikg9968/Swingcheck/issues/new";
 const APP_LABEL = "SwingCheck 3.9 (웹 PWA)";
 
 function $(id) { return document.getElementById(id); }
