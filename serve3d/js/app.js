@@ -35,6 +35,12 @@ const PRESETS = {
   back:  { label: "후면", deg: "180°", az: 180 },
 };
 
+// ── v3.11: 방송형 비주얼 상수 ────────────────────────────────────────────────
+const CAM_MARGIN = 1.09;              // standalone 기본 프리셋 거리 +9% 여유 — 서브 토스·드롭에서 라켓 헤드가 화면 밖으로 잘리지 않게
+const ORBIT_SWEEP_DEG = 6.0;          // 0..N 동안 총 6°(±3°) 방위각 스윕 — standalone 재생 중 · 정렬모드 아닐 때만
+const COURT_SURFACE = { opacity: 0.55, alleyOpacity: 0.40, gridOpacity: 0.34 };   // v3.11 코트 바닥 톤 대비
+const SHADOW_LOOK = { base: 1.0, min: 0.22, peakAlpha: 0.86, fade: 0.45, grow: 0.14 };   // v3.11 접지 그림자
+
 const state = {
   ready: false, error: null,
   frame: 0, playing: false, speed: 0.15,
@@ -43,6 +49,7 @@ const state = {
   shutter: true, shutterInfo: null,
   slowmo: false,                     // v3.8: 0.08× 임팩트 슬로모션 토글 (drop → contact 구간에서만 0.08× 로 부드럽게 감속)
   mirror: false, alignCfg: null,     // 3.3: 겹쳐 보기 좌우 반전 · 자동 정렬 설정
+  orbitDeg: 0, camAzDeg: null,       // v3.11: 현재 적용된 오빗 방위각(도) · 실제 카메라 방위각(도)
   size: { w: 1, h: 1, dpr: 1 },
   camTarget: new THREE.Vector3(0, 0.6, 0), camDist: 12, lock: null,
 };
@@ -113,7 +120,9 @@ function makeNeonRacket() {
   // 로컬 +Y = 샤프트(버트캡→헤드), +Z = 스트링 면 법선. 메시 원점 = 버트캡.
   const g = new THREE.Group();
   const matRed = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false });
-  const matRedSoft = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false });
+  // v3.11: 네온 글로우 완화 — 서브 피니시·컨택트에서 허벅지·무릎 위로 핑크빛이 번지지 않도록
+  //   소프트 후프·필름·헤일로 스프라이트의 불투명도와 크기를 줄이고, 코어(후프·샤프트)는 그대로 선명하게 둔다.
+  const matRedSoft = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false });
   const matGrip = new THREE.MeshBasicMaterial({ color: 0x38424f, toneMapped: false });
   const matGripHi = new THREE.MeshBasicMaterial({ color: 0x9aa9bd, toneMapped: false });
   const hoopCY = DIM.racketHeadY, RX = 0.185, RY = RX * 1.35;
@@ -143,19 +152,22 @@ function makeNeonRacket() {
 
   const hoop = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.016, 10, 64), matRed);
   hoop.position.y = hoopCY; hoop.scale.set(1, 1.35, 1); g.add(hoop);
-  const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.046, 8, 64), matRedSoft);
+  const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.034, 8, 64), matRedSoft);
   hoopGlow.position.y = hoopCY; hoopGlow.scale.set(1, 1.35, 1); g.add(hoopGlow);
 
   const sRX = RX - 0.012, sRY = RY - 0.012;
   const bed = new THREE.Mesh(new THREE.CircleGeometry(1, 40),
     new THREE.MeshBasicMaterial({ map: stringTexture(), transparent: true, opacity: 0.96, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
   bed.position.y = hoopCY; bed.scale.set(sRX, sRY, 1); g.add(bed);
-  const film = new THREE.Mesh(new THREE.CircleGeometry(1, 40),
-    new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+  const matFilm = new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  const film = new THREE.Mesh(new THREE.CircleGeometry(1, 40), matFilm);
   film.position.y = hoopCY; film.scale.set(sRX, sRY, 1); g.add(film);
 
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("255,45,85"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.5, toneMapped: false }));
-  glow.position.y = hoopCY; glow.scale.set(1.05, 1.05, 1); g.add(glow);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("255,45,85"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.20, toneMapped: false }));
+  glow.position.y = hoopCY; glow.scale.set(0.86, 0.86, 1); g.add(glow);
+  g.userData.glow = { haloOpacity: +glow.material.opacity.toFixed(3), haloScale: 0.86, softOpacity: +matRedSoft.opacity.toFixed(3),
+    hoopGlowTube: 0.034, filmOpacity: +matFilm.opacity.toFixed(3), coreColor: "#" + new THREE.Color(RED).getHexString(),
+    haloOpacity_310: 0.50, softOpacity_310: 0.22, filmOpacity_310: 0.14, hoopGlowTube_310: 0.046, haloScale_310: 1.05 };
   return g;
 }
 
@@ -253,15 +265,20 @@ function buildCourt(gy) {
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false }));
     m.rotation.x = -Math.PI / 2;
     m.position.set((x0 + x1) / 2 * U, y, (z0 + z1) / 2 * U);
-    m.renderOrder = order || 3;
+    m.renderOrder = (order === undefined ? 3 : order);
     g.add(m);
     return m;
   };
   const C = COURT_M;
-  // 아주 옅은 바닥 그리드(깊이감용)
-  const grid = new THREE.GridHelper(34 * U, 68, 0x31435a, 0x16202c);
-  grid.material.transparent = true; grid.material.opacity = 0.22; grid.material.depthWrite = false; grid.material.toneMapped = false;
-  grid.position.set(0, gy + 0.001, 0); g.add(grid);
+  // ── v3.11: 코트 표면 톤 대대 — 안쪽 싱글 코트 슬레이트 판 + 복식 앨리(조금 더 어둡게)로 바닥 깊이와
+  //   라인·그림자 대비를 살린다. (반투명 · depthWrite false · 맨 아래 렌더 순서 0)
+  flat(0, C.halfLen, -C.singlesHalf, C.singlesHalf, 0x203e6a, COURT_SURFACE.opacity, gy + 0.0006, 0);          // 싱글 코트
+  flat(0, C.halfLen, C.singlesHalf, C.doublesHalf, 0x112740, COURT_SURFACE.alleyOpacity, gy + 0.0005, 0);       // 듀스 앨리
+  flat(0, C.halfLen, -C.doublesHalf, -C.singlesHalf, 0x112740, COURT_SURFACE.alleyOpacity, gy + 0.0005, 0);     // 애드 앨리
+  // 아주 옅은 바닥 그리드(깊이감용) — v3.11 선·간격 톤을 한 단계 올림
+  const grid = new THREE.GridHelper(34 * U, 68, 0x44618a, 0x1d2e44);
+  grid.material.transparent = true; grid.material.opacity = COURT_SURFACE.gridOpacity; grid.material.depthWrite = false; grid.material.toneMapped = false;
+  grid.position.set(0, gy + 0.001, 0); grid.renderOrder = 1; g.add(grid);
 
   // ── 강조 3요소: 베이스라인(두께 강조) · 센터마크 · 듀스 사이드라인 (선명한 흰색) ──
   flat(-C.baselineW / 2, C.baselineW / 2, -C.doublesHalf, C.doublesHalf, 0xffffff, 0.98, yLine + 0.004, 6);      // 베이스라인 (10 cm 폭)
@@ -276,15 +293,16 @@ function buildCourt(gy) {
   flat(C.serviceFromBaseline, C.halfLen, -C.lineW / 2, C.lineW / 2, 0xdbe6f5, 0.42, yLine, 4);
   flat(C.halfLen - 0.03, C.halfLen + 0.03, -6.40, 6.40, 0xdbe6f5, 0.30, yLine, 4);
 
-  // 이동형 접지 그림자
+  // 이동형 접지 그림자 — v3.11 한층 진하게: 접지 시 또렷한 코어 + 부드러운 바깥 테두리
   const c = document.createElement("canvas"); c.width = c.height = 128;
   const x = c.getContext("2d");
   const rg = x.createRadialGradient(64, 64, 4, 64, 64, 62);
-  rg.addColorStop(0, "rgba(0,0,0,0.62)"); rg.addColorStop(0.55, "rgba(0,0,0,0.28)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+  rg.addColorStop(0, `rgba(0,0,0,${SHADOW_LOOK.peakAlpha})`); rg.addColorStop(0.52, "rgba(0,0,0,0.38)"); rg.addColorStop(1, "rgba(0,0,0,0)");
   x.fillStyle = rg; x.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.9), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.85 }));
-  shadowMesh.rotation.x = -Math.PI / 2; shadowMesh.position.y = gy + 0.002; shadowMesh.renderOrder = 1;
+  shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.9), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: SHADOW_LOOK.base }));
+  shadowMesh.rotation.x = -Math.PI / 2; shadowMesh.position.y = gy + 0.002; shadowMesh.renderOrder = 2;
+  shadowMesh.userData.look = { ...SHADOW_LOOK, base_310: 0.85, min_310: 0.18, peakAlpha_310: 0.62, fade_310: 0.35, grow_310: 0.10 };
   g.add(shadowMesh);
   return g;
 }
@@ -414,6 +432,12 @@ function fitParamsAt(f) {
   return { d: Math.max(fitSplineEval(c.dArr, c.spD, fc), sd / sw), target: tv.divideScalar(sw) };
 }
 
+// v3.11: 은은한 카메라 오빗은 standalone 재생 중이면서 겹처보기 정렬(state.alignCfg) · lock 이 없을 때만 켜진다.
+//        setAlign 이 활성 상태면 오빗을 0으로 엮게 잠가 3.3 자동 정렬 정확도를 보존한다.
+function orbitActive() {
+  return !EMBED && !!state.playing && !state.alignCfg && !state.lock && !state.fastFit && !!motion && motion.N > 0;
+}
+
 function fitCamera() {
   if (!fit.frames || !camera) return;
   // 3.3: 좌우 반전(거울) — 반대쪽(+Z ↔ −Z)에서 보도록 방위각을 π만큼 돌린다
@@ -425,6 +449,7 @@ function fitCamera() {
     camera.lookAt(state.lock.p);
     camera.updateMatrixWorld(true);
     state.camTarget.copy(state.lock.p); state.camDist = state.lock.dist;
+    state.orbitDeg = 0; state.camAzDeg = +(az0 / D2R).toFixed(3);
     return;
   }
   const f = Math.max(0, Math.min(motion.N, state.frame));      // v4.1: continuous virtual frame — no integer rounding
@@ -457,6 +482,7 @@ function fitCamera() {
     camera.position.copy(p.target).addScaledVector(camDir, dA);
     camera.lookAt(p.target);
     camera.updateMatrixWorld(true);
+    state.orbitDeg = 0; state.camAzDeg = +(azEff / D2R).toFixed(3);      // v3.11: 정렬 모드에서는 오빗 0 · 카메라 고정
     const frA = motion.sampleFrame(f);
     const projA = qq => { _v.copy(qq).project(camera); return { x: _v.x * 0.5 + 0.5, y: -_v.y * 0.5 + 0.5 }; };
     const hipA = projA(new THREE.Vector3((frA.pts[23].x + frA.pts[24].x) / 2, (frA.pts[23].y + frA.pts[24].y) / 2, (frA.pts[23].z + frA.pts[24].z) / 2));
@@ -473,11 +499,17 @@ function fitCamera() {
     camera.updateMatrixWorld(true);
     return;
   }
-  const dZ = p.d / state.zoom;
+  const dZ = (p.d * CAM_MARGIN) / state.zoom;                // v3.11: +9% 거리 여유 (standalone 기본 프리셋)
   const halfH = dZ * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
   const tFinal = p.target.clone().addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
+  // v3.11: 0..N 을 가로지르는 ±3°(총 6°) 오빗 — standalone 재생 중이고 정렬·lock 이 없을 때만
+  const orbitDeg = orbitActive() ? ORBIT_SWEEP_DEG * (Math.max(0, Math.min(1, f / motion.N)) - 0.5) : 0;
+  const azO = az + orbitDeg * D2R;
+  const camDirO = orbitDeg === 0 ? camDir
+    : new THREE.Vector3(Math.sin(azO) * Math.cos(el), Math.sin(el), Math.cos(azO) * Math.cos(el));
   state.camTarget.copy(tFinal); state.camDist = dZ;
-  camera.position.copy(tFinal).addScaledVector(camDir, dZ);
+  state.orbitDeg = orbitDeg; state.camAzDeg = +(azO / D2R).toFixed(3);
+  camera.position.copy(tFinal).addScaledVector(camDirO, dZ);
   camera.lookAt(tFinal);
   camera.updateMatrixWorld(true);
 }
@@ -932,14 +964,14 @@ function renderSceneAt(f, ui) {
   ball.position.set(bp[0], bp[1], bp[2]);
   ball.visible = fr.ballVisible !== false;
 
-  // 이동형 그림자(골반 x,z 추적, 점프 높이에 따라 옅게)
+  // 이동형 그림자(골반 x,z 추적, 점프 높이에 따라 옅게) — v3.11: 접지 시 진하게 · 뜨면 옅게 + 살짝 커짐
   if (shadowMesh) {
     const hips = fr.pts[23], hips2 = fr.pts[24];
     const hx = (hips.x + hips2.x) / 2, hz = (hips.z + hips2.z) / 2, hy = (hips.y + hips2.y) / 2;
     const lift = Math.max(0, hy - (-0.45));
     shadowMesh.position.x = hx; shadowMesh.position.z = hz;
-    shadowMesh.material.opacity = Math.max(0.18, 0.85 - lift * 0.35);
-    const s = 1 + lift * 0.10; shadowMesh.scale.set(s, s, 1);
+    shadowMesh.material.opacity = Math.max(SHADOW_LOOK.min, SHADOW_LOOK.base - lift * SHADOW_LOOK.fade);
+    const s = 1 + lift * SHADOW_LOOK.grow; shadowMesh.scale.set(s, s, 1);
   }
 
   const st = STAGES[stageIndexForFrame(f)];
@@ -1724,6 +1756,12 @@ async function init() {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
 
+  // v3.11: 방송용 3점 조명 — 매트 슬레이트 PBR(휴먼 바디) 전용. 조명이 없는 MeshBasicMaterial(코트·라켓·공·리본)에는 영향 없다.
+  const keyLight = new THREE.DirectionalLight(0xeaf2ff, 3.2); keyLight.position.set(-2.2, 4.2, 3.4); scene.add(keyLight);
+  const fillLight = new THREE.DirectionalLight(0x8fb6ff, 1.0); fillLight.position.set(3.2, 1.6, -2.6); scene.add(fillLight);
+  const rimLight = new THREE.DirectionalLight(0xa9ccff, 0.8); rimLight.position.set(1.2, 2.4, -4.0); scene.add(rimLight);
+  const hemiLight = new THREE.HemisphereLight(0xbcd6ff, 0x0a1220, 1.25); scene.add(hemiLight);
+
   gltfAsset = await loadHuman("../models/human.glb");
   bodyMat = createBodyMaterial();
   rig = createBodyInstance(gltfAsset, bodyMat, scene);
@@ -2394,12 +2432,35 @@ window.__pro = {
       singlesHalfM: C.singlesHalf, doublesHalfM: C.doublesHalf, halfLenM: C.halfLen, serviceLineX_m: C.serviceFromBaseline,
       unitsPerMeter: U };
   },
+  // v3.11: 방송형 비주얼 업그레이드 진단 — 매트 PBR 바디·프레넬 림·조명·라켓 글로우·코트 표면·접지 그림자·카메라 여유/오빗
+  visual() {
+    const hex = (c) => "#" + (c && c.getHexString ? c.getHexString() : "000000");
+    return {
+      body: bodyMat ? {
+        type: bodyMat.type, color: hex(bodyMat.color), roughness: bodyMat.roughness, metalness: bodyMat.metalness,
+        emissive: hex(bodyMat.emissive), wireframe: !!bodyMat.wireframe, transparent: !!bodyMat.transparent, opacity: bodyMat.opacity,
+        rim: bodyMat.userData && bodyMat.userData.rim ? {
+          color: hex(bodyMat.userData.rim.uRimColor.value), strength: bodyMat.userData.rim.uRimStrength.value,
+          power: bodyMat.userData.rim.uRimPower.value, patched: typeof bodyMat.onBeforeCompile === "function"
+        } : null,
+        look: bodyMat.userData && bodyMat.userData.look ? { ...bodyMat.userData.look } : null
+      } : null,
+      lights: scene ? scene.children.filter(o => o.isLight).map(l => ({ type: l.type, color: hex(l.color), intensity: l.intensity, position: l.position.toArray().map(v => +v.toFixed(2)) })) : [],
+      racketGlow: racket && racket.userData && racket.userData.glow ? { ...racket.userData.glow } : null,
+      shadow: shadowMesh ? { opacity: +shadowMesh.material.opacity.toFixed(3), scale: +shadowMesh.scale.x.toFixed(3), look: shadowMesh.userData.look ? { ...shadowMesh.userData.look } : null } : null,
+      court: { surfaceOpacity: COURT_SURFACE.opacity, alleyOpacity: COURT_SURFACE.alleyOpacity, gridOpacity: COURT_SURFACE.gridOpacity },
+      cam: { margin: CAM_MARGIN, orbitSweepDeg: ORBIT_SWEEP_DEG, orbitActive: orbitActive(), orbitDeg: +(state.orbitDeg || 0).toFixed(3),
+        camAzDeg: state.camAzDeg === null ? null : +state.camAzDeg.toFixed(3), standalone: !EMBED, align: !!state.alignCfg }
+    };
+  },
   state() {
     const i = stageIndexForFrame(state.frame);
     const fr = motion ? motion.sampleAtTime(state.frame / motion.fps) : null;
     return {
       frame: state.frame, t: state.frame / (motion ? motion.fps : 1000), virtualFrame: state.frame, stage: i, stageKey: STAGES[i].key, az: state.az / D2R, el: state.el,
       zoom: state.zoom, camDist: state.camDist, camTarget: state.camTarget.toArray(), mirror: state.mirror,
+      orbitDeg: +(state.orbitDeg || 0).toFixed(3), orbitSweepDeg: ORBIT_SWEEP_DEG, camMargin: CAM_MARGIN,
+      camAzDeg: state.camAzDeg === null ? null : +state.camAzDeg.toFixed(3), standalone: !EMBED, align: !!state.alignCfg,
       size: state.size, playing: state.playing, speed: state.speed, fps: motion ? motion.fps : null, N: motion ? motion.N : null,
       holdLeft: +holdLeft.toFixed(3), holdSec: HOLD_SEC, impactBoost: +(state.impactBoost || 0).toFixed(3),
       slowmo: !!state.slowmo, slowmoMult: +slowmoMultiplier(state.frame).toFixed(4), slowmoRate: SLOWMO_RATE,

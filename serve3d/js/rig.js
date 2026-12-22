@@ -1,5 +1,5 @@
 // CC0 53본 휴머노이드 GLB(human.glb)를 33관절(정규화 좌표: 골반 원점·몸통길이 1·y 위)로 구동하는 리그와
-// 다크 와이어프레임 그리드 + Fresnel 림 셰이더. (build/android/swing3d/page/js/gl3d.js 의 리그 로직을 이식)
+// v3.11 방송용 매트 슬레이트 PBR(MeshStandardMaterial) + Fresnel 림. (build/android/swing3d/page/js/gl3d.js 의 리그 로직을 이식)
 import * as THREE from "../../vendor/three.module.js";
 import { GLTFLoader } from "../../vendor/GLTFLoader.js";
 import { clone as cloneSkinned } from "../../vendor/SkeletonUtils.js";
@@ -570,95 +570,69 @@ export function applyPose(rig, pts, frame) {
   rig.group.updateMatrixWorld(true);
 }
 
-// ── 다크 와이어프레임 그리드 + Fresnel 림 셰이더 ──────────────────────────────
-// 휴식(바인드) 자세 좌표에 트라이플래너 격자를 새겨 몸이 움직여도 선이 피부에 붙어 늘어난다.
-// (원본 3DGL 바디 텍스처/재질은 쓰지 않는다 — 순수 절차 셰이더)
-export function createBodyMaterial() {
-  const uniforms = {
-    uBase: { value: new THREE.Color(0x14181d) },
-    uLine: { value: new THREE.Color(0xe8eef8) },
-    uRim: { value: new THREE.Color(0xbcd2ef) },
-    uGridScale: { value: 15.0 },
-    uLineW: { value: 1.25 },
-    uOpacity: { value: 0.93 },
-    uGlow: { value: 0.0 }
-  };
-  return new THREE.ShaderMaterial({
-    uniforms,
-    transparent: true,
-    depthWrite: true,
+// ── v3.11: 방송용 매트 슬레이트 PBR + 은은한 프레넬 림 ───────────────────────────
+// 3.10까지의 다크 와이어프레임 그리드 셰이더(디버그 느낌)를 걷어내고, 휴먼 메시를
+// 매트 슬레이트 MeshStandardMaterial(roughness 0.72 · metalness 0.08)로 칠한다.
+//  · onBeforeCompile 로 뷰 의존 프레넬 림(Fresnel rim)을 totalEmissiveRadiance 에 더해
+//    어느 각도에서도 어깨·몸통·근육 실루엣이 배경과 분리된다(시각적 노이즈 0).
+//  · 기본은 wireframe OFF(매트 PBR). 디버그가 필요할 때만 createBodyMaterial({ wireframe: true }).
+export const BODY_LOOK = Object.freeze({
+  color: 0x46566d,        // 쿨 슬레이트 — 어두운 배경에서 몸통 회전이 또렷하게 읽히는 톤
+  roughness: 0.72,
+  metalness: 0.08,
+  emissive: 0x080d15,     // 그림자 속 최소한의 톤 유지
+  rimColor: 0xa8d0ff,     // 쿨 화이트-블루 림
+  rimStrength: 0.85,
+  rimPower: 2.4,
+  wireframe: false
+});
+
+export function createBodyMaterial(opts = {}) {
+  const look = Object.assign({}, BODY_LOOK, opts || {});
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(look.color),
+    roughness: look.roughness,
+    metalness: look.metalness,
+    emissive: new THREE.Color(look.emissive),
+    emissiveIntensity: 1.0,
     side: THREE.FrontSide,
-    vertexShader: /* glsl */`
-      #include <common>
-      #include <skinning_pars_vertex>
-      varying vec3 vWPos;
-      varying vec3 vWNormal;
-      varying vec3 vRestPos;
-      varying vec3 vRestNormal;
-      void main() {
-        vRestPos = position;
-        vRestNormal = normal;
-        #include <beginnormal_vertex>
-        #include <skinbase_vertex>
-        #include <skinnormal_vertex>
-        #include <begin_vertex>
-        #include <skinning_vertex>
-        vec4 wp = modelMatrix * vec4( transformed, 1.0 );
-        vWPos = wp.xyz;
-        vWNormal = normalize( mat3( modelMatrix ) * objectNormal );
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */`
-      uniform vec3 uBase;
-      uniform vec3 uLine;
-      uniform vec3 uRim;
-      uniform float uGridScale;
-      uniform float uLineW;
-      uniform float uOpacity;
-      uniform float uGlow;
-      varying vec3 vWPos;
-      varying vec3 vWNormal;
-      varying vec3 vRestPos;
-      varying vec3 vRestNormal;
-
-      float gridLine( vec2 uv, float w ) {
-        vec2 g = abs( fract( uv - 0.5 ) - 0.5 ) / max( fwidth( uv ), vec2( 1e-5 ) );
-        return 1.0 - smoothstep( 0.0, w, min( g.x, g.y ) );
-      }
-
-      void main() {
-        vec3 N = normalize( vWNormal );
-        vec3 V = normalize( cameraPosition - vWPos );
-        float ndv = clamp( dot( N, V ), 0.0, 1.0 );
-        float fres = pow( 1.0 - ndv, 2.4 );
-
-        // 휴식 자세(미터) 좌표 트라이플래너 격자 — 굵은 격자 + 성긴 격자
-        vec3 rp = vRestPos * uGridScale;
-        vec3 an = pow( abs( normalize( vRestNormal ) ), vec3( 4.0 ) );
-        an /= ( an.x + an.y + an.z );
-        float line  = an.x * gridLine( rp.yz, uLineW ) + an.y * gridLine( rp.xz, uLineW ) + an.z * gridLine( rp.xy, uLineW );
-        vec3 rp2 = vRestPos * uGridScale * 0.2;
-        float line2 = an.x * gridLine( rp2.yz, 1.4 ) + an.y * gridLine( rp2.xz, 1.4 ) + an.z * gridLine( rp2.xy, 1.4 );
-        line  = clamp( line, 0.0, 1.0 );
-        line2 = clamp( line2, 0.0, 1.0 );
-
-        // 은은한 방향광(입체감) — 위/왼쪽 키
-        vec3 L = normalize( vec3( -0.35, 0.8, 0.5 ) );
-        float diff = 0.5 + 0.5 * dot( N, L );
-        vec3 col = uBase * ( 0.55 + 0.85 * diff );
-
-        // 격자선(흰/실버) — 굵은 격자는 또렷하게, 성긴 격자는 은은하게
-        col = mix( col, uLine, line * 0.88 );
-        col = mix( col, uLine, line2 * 0.38 * ( 1.0 - line ) );
-        // Fresnel 림 라이트 — 실루엣이 어느 각도에서도 배경과 분리되게
-        col += uRim * ( fres * 0.72 + fres * line * 0.45 );
-        col += uLine * uGlow;
-
-        gl_FragColor = vec4( col, uOpacity );
-      }
-    `
+    transparent: false,
+    depthWrite: true,
+    wireframe: look.wireframe === true
   });
+  const rim = {
+    uRimColor: { value: new THREE.Color(look.rimColor) },
+    uRimStrength: { value: look.rimStrength },
+    uRimPower: { value: look.rimPower }
+  };
+  mat.userData.look = { color: look.color, roughness: look.roughness, metalness: look.metalness,
+    rimColor: look.rimColor, rimStrength: look.rimStrength, rimPower: look.rimPower, wireframe: look.wireframe === true };
+  mat.userData.rim = rim;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = rim.uRimColor;
+    shader.uniforms.uRimStrength = rim.uRimStrength;
+    shader.uniforms.uRimPower = rim.uRimPower;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRimWPos;\nvarying vec3 vRimWNormal;')
+      .replace('#include <skinning_vertex>', `#include <skinning_vertex>
+        vRimWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+        vRimWNormal = normalize( mat3( modelMatrix ) * objectNormal );`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform vec3 uRimColor;
+        uniform float uRimStrength;
+        uniform float uRimPower;
+        varying vec3 vRimWPos;
+        varying vec3 vRimWNormal;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        {
+          vec3 rimV = normalize( cameraPosition - vRimWPos );
+          float rimF = pow( 1.0 - clamp( dot( normalize( vRimWNormal ), rimV ), 0.0, 1.0 ), uRimPower );
+          totalEmissiveRadiance += uRimColor * ( uRimStrength * rimF );
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'sc-body-slate-pbr-v311';
+  return mat;
 }
 
 // GLB 복제 → 리그 → 스케일/오프셋 → 씬에 추가
