@@ -756,45 +756,23 @@
       <div class="ct-map-card" id="ctMapCard">
         <div class="ct-map-head">
           <h2 id="ctMapTitle">코트 지도</h2>
-          <!-- 1.9: 간편 지도 ↔ 실제 도로 지도(OpenStreetMap) 전환 — APK 모드에서만 표시(미니앱은 네트워크 차단) -->
-          <div class="ct-map-mode" id="ctMapMode" role="group" aria-label="지도 종류" hidden>
-            <button type="button" data-mapmode="simple" aria-pressed="true">간편 지도</button>
-            <button type="button" data-mapmode="osm" id="ctMapModeOsm" aria-pressed="false">실제 지도</button>
-          </div>
         </div>
         <span class="ct-map-count" id="ctMapCount"></span>
-        <!-- 웹 PWA: 카카오맵 도메인 미등록·오프라인일 때 조용히 알리는 1줄 배너 -->
-        <p class="ct-kk-banner" id="ctKakaoBanner" role="status" hidden></p>
         <div class="ct-map" id="ctMap">
-          <!-- 웹 PWA: 카카오맵 JS SDK 지도 (도메인 등록 후 활성화, 실패 시 OSM 파스텔로 폴백) -->
-          <div class="ct-kakao" id="ctKakao" role="region" aria-label="카카오맵 코트 지도" hidden></div>
-          <svg class="ct-map-svg" id="ctMapSvg" role="img" aria-label="수원·동탄·용인 테니스 코트 지도"></svg>
-          <!-- 1.9: 실제 도로 지도(OSM 타일 슬리피 맵) — 앱 내장 구현, API 키 불필요 -->
-          <div class="ct-osm" id="ctOsm" role="region" aria-label="실제 도로 지도(OpenStreetMap)" hidden>
-            <div class="ct-osm-tiles" id="ctOsmTiles" aria-hidden="true"></div>
-            <div class="ct-osm-pins" id="ctOsmPins"></div>
-            <div class="ct-map-me" id="ctOsmMe" hidden><i></i></div>
-            <div class="ct-map-melabel" id="ctOsmMeLabel" hidden></div>
-            <div class="ct-map-label" id="ctOsmLabel" hidden></div>
-            <div class="ct-osm-err" id="ctOsmErr" hidden>
-              <p><b>지도 타일을 불러오지 못했어요</b>인터넷 연결이 끊겼거나 OSM 파스텔(HOT) 타일 서버에 닿지 못했습니다. 오프라인에서도 보장되는 간편 지도로 바로 볼 수 있어요.</p>
-              <div class="ct-osm-err-btns">
-                <button type="button" class="primary" id="ctOsmToSimple">간편 지도로 전환</button>
-                <button type="button" id="ctOsmRetry">다시 시도</button>
-              </div>
+          <!-- 카카오맵 단독 지도 (JS SDK + services 라이브러리) — 지도 종류 토글 없음 -->
+          <div class="ct-kakao" id="ctKakao" role="region" aria-label="카카오맵 코트 지도"></div>
+          <!-- SDK 로드 실패(오프라인·차단)일 때만 보이는 최소 안내 -->
+          <div class="ct-kk-err" id="ctKakaoErr" role="alert" hidden>
+            <p><b>카카오맵을 불러오지 못했어요</b>인터넷 연결을 확인한 뒤 다시 시도해 주세요.</p>
+            <button type="button" class="primary" id="ctKakaoRetry">다시 시도</button>
+          </div>
+          <div class="ct-map-tools">
+            <button type="button" class="ct-area-btn" id="ctAreaSearchBtn" aria-label="이 지역 카카오 장소 검색">🔍 이 지역 검색</button>
+            <div class="ct-map-ctrl" role="group" aria-label="지도 도구">
+              <button type="button" class="ct-gps-btn" id="ctMapGeoBtn" aria-label="내 위치로 이동"><span class="ct-gps-ico" aria-hidden="true">◎</span><span>내 위치</span></button>
+              <button type="button" id="ctFit" class="ct-map-btn ct-map-fit" aria-label="전체 보기">전체</button>
             </div>
-            <div class="ct-osm-attr" id="ctOsmAttr" aria-hidden="true">© OpenStreetMap contributors, Tiles style by Humanitarian OpenStreetMap Team</div>
           </div>
-          <div class="ct-map-pins" id="ctMapPins"></div>
-          <div class="ct-map-me" id="ctMapMe" hidden><i></i></div>
-          <div class="ct-map-melabel" id="ctMapMeLabel" hidden></div>
-          <div class="ct-map-label" id="ctMapLabel" hidden></div>
-          <div class="ct-map-ctrl" role="group" aria-label="지도 전체 보기">
-            <!-- 1.9: +/− 버튼 제거 — 손가락 드래그·핀치·휠로 조작, 길을 잃었을 때만 전체 보기 -->
-            <button type="button" id="ctFit" class="ct-map-btn ct-map-fit" aria-label="전체 보기">전체</button>
-          </div>
-          <div class="ct-map-north" aria-hidden="true">N</div>
-          <div class="ct-map-scale" id="ctMapScale" aria-hidden="true"></div>
         </div>
         <div class="ct-map-legend" id="ctMapLegend" aria-label="지도 범례"></div>
       </div>
@@ -810,9 +788,17 @@
         <p class="ct-count" id="ctShopCount"></p>
         <div class="ct-list" id="ctShopList"></div>
       </div>
+      <!-- 카카오 실시간 장소 검색 결과 (확인된 57곳·22곳과 중복 제거 후, 예약 정보 없음은 정직하게 표기) -->
+      <div id="ctLiveBody" class="ct-live-body" hidden>
+        <div class="ct-live-head">
+          <h3 id="ctLiveTitle">카카오 실시간 검색</h3>
+          <span class="ct-live-status" id="ctLiveStatus" role="status"></span>
+        </div>
+        <div class="ct-list" id="ctLiveList"></div>
+      </div>
     </div>
 
-    <footer class="ct-foot">출처: 수원시 통합예약, 경기공유서비스·공유누리, 화성특례시 통합예약, 용인특례시 공공체육시설 통합예약, 네이버 플레이스·라켓타임·스매시·업체 공개 페이지, 테니스픽 스트링샵 목록·뵐클테니스코리아·요넥스코리아 대리점 목록 (2026-12-19 읽기 전용 조회). 잔여현황은 로그인·본인인증이 필요해 확인하지 못했습니다.</footer>
+    <footer class="ct-foot">출처: 수원시 통합예약, 경기공유서비스·공유누리, 화성특례시 통합예약, 용인특례시 공공체육시설 통합예약, 네이버 플레이스·라켓타임·스매시·업체 공개 페이지, 테니스픽 스트링샵 목록·뵐클테니스코리아·요넥스코리아 대리점 목록 (2026-12-19 읽기 전용 조회). 지도·실시간 장소 검색은 카카오맵 기준이며, 확인된 57곳·22곳 밖의 결과는 예약 정보 없이 장소·전화 확인을 안내합니다. 잔여현황은 로그인·본인인증이 필요해 확인하지 못했습니다.</footer>
 
     <div class="ct-detail-backdrop" id="ctDetailBackdrop" hidden></div>
     <section class="ct-detail" id="ctDetail" role="dialog" aria-modal="true" aria-labelledby="ctDetailTitle" hidden>

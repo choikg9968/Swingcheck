@@ -1,11 +1,11 @@
 // 스윙 체크 2.1 — 코트·샵 분리 + 조인 + 쇼핑·구매 + 친구 공유
 //  · 서브 탭 6개: 코트 찾기 | 용품·스트링 | 조인 | 쇼핑·구매 | 오픈일·규정 | 즐겨찾기
 //  · 코트 찾기: 57개 코트 전용 (검색·지역/공공·민간/실내·루프탑·실외/당일 예약 가능, 지도 핀 57개만)
-//  · 용품·스트링: 22개 샵 전용 (독립 검색·지역·가까운 순, 지도 핀 22개 주황 + 내 위치 빨강)
+//  · 용품·스트링: 22개 샵 전용 (독립 검색·지역·가까운 순, 지도 핀 22개 주황 + 내 위치 파랑 glow)
 //  · 조인: 로컬 프로토타입(localStorage) — 실제 매칭은 서버·로그인 연동 필요
 //  · 쇼핑·구매: 검증된 쇼핑몰(네이버쇼핑·다나와·테니스메트로·스포닥·맥시몰) 검색 링크 바로가기
 //  · 상세 시트·조인 모집글에 "친구에게 공유 (카톡 등)" — Android 네이티브(SwingShare) → navigator.share → 클립보드 복사 순 폴백
-// 간편 지도는 외부 요청 0. 실제 지도를 탭했을 때만 https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png 파스텔(HOT) 타일을 읽는다(API 키 불필요).
+// 지도는 카카오맵 단독(JS SDK + services): 확인 코트 57곳·샵 22곳 핀 + 현재 화면 실시간 Places 검색 + 파란 내 위치 마커.
 const APP_MODE = "apk"; // "apk" | "mini"  (미니앱 빌드가 "mini"로 바꿔 넣는다)
 const IS_ANDROID_APP = /SwingCheckAndroid/.test(navigator.userAgent || "") || APP_MODE === "apk";
 const $ = (s) => document.querySelector(s);
@@ -304,28 +304,9 @@ const state = {
   coach: { region: "all", q: "" },
   shopping: { q: "" },
   join: { region: "all", level: "all", type: "all" },
-  geo: null, geoKind: null, presetKey: null, geoLabel: "",
-  sortNear: false, selected: null,
-  lastItems: [], mapPending: false,
-  mapMode: "simple"   // 1.9: "simple"(오프라인 SVG, 기본) | "osm"(실제 도로 지도, APK 전용)
-};
-
-// 2.0: 실제 도로 지도(OSM 파스텔/HOT) 슬리피 맵 상태 — Web Mercator
-const OSM_TILE_URLS = [
-  "https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
-  "https://b.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png"
-];
-const OSM_TILE_URL = OSM_TILE_URLS[0];
-const OSM_ATTRIB = "© OpenStreetMap contributors, Tiles style by Humanitarian OpenStreetMap Team";
-function osmTileUrl(z, x, y) {
-  const u = OSM_TILE_URLS[(x + y) % OSM_TILE_URLS.length];
-  return u.replace("{z}", z).replace("{x}", x).replace("{y}", y);
-}
-const OSM_MIN_Z = 10, OSM_MAX_Z = 17;
-const osm = {
-  z: 10, lat: 37.228, lng: 127.07, init: false, geoCentered: false,
-  tileZ: null, tileEls: {}, tilesReq: 0, tilesLoaded: 0, tilesFailed: 0,
-  errShown: false, raf: 0, lastDragAt: 0
+  geo: null, geoKind: null, geoAcc: null, presetKey: null, geoLabel: "",
+  sortNear: false, selected: null, liveSelected: null,
+  lastItems: [], mapPending: false
 };
 
 // ── 지도 좌표계(등장방형 근사, 수원·동탄·용인 권역) ─────────────────────────
@@ -338,10 +319,6 @@ function proj(lat, lng) { return { x: (lng - GEO.lng0) * GEO.kx, y: -(lat - GEO.
 function unproj(x, y) { return { lat: GEO.lat0 - y / GEO.ky, lng: GEO.lng0 + x / GEO.kx }; }
 
 let PINS = {};      // court id -> { x, y } (km, 중복 좌표는 살짝 흩음)
-let BOUNDS = null;  // { minX, maxX, minY, maxY, cx, cy, w, h }
-let HULLS = {};     // region -> [[x,y],...]
-let REGLABEL = {};  // region -> { x, y }
-const mapView = { cx: 0, cy: 0, span: 60, initialized: false };
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -439,17 +416,7 @@ function activeItems() {
   return items;
 }
 
-// ── 지도 지오메트리 ────────────────────────────────────────────────────────
-function convexHull(pts) {
-  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  if (p.length < 3) return p;
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lo = [];
-  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
-  const up = [];
-  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
-  lo.pop(); up.pop(); return lo.concat(up);
-}
+// ── 지도 지오메트리 — 겹치는 확인 코트 핀을 살짝 흩어 놓기 위한 근사 좌표 ──────
 function buildGeo() {
   const cs = DATA.courts.filter((c) => c.lat != null && c.lng != null);
   const pts = cs.map((c) => ({ c, p: proj(c.lat, c.lng) }));
@@ -469,114 +436,17 @@ function buildGeo() {
       PINS[q.c.id] = { x: q.p.x + Math.cos(ang) * r, y: q.p.y + Math.sin(ang) * r };
     });
   });
-  const xs = Object.keys(PINS).map((k) => PINS[k].x), ys = Object.keys(PINS).map((k) => PINS[k].y);
-  const minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
-  const minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
-  BOUNDS = { minX, maxX, minY, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
-  HULLS = {}; REGLABEL = {};
-  ["suwon", "hwaseong", "yongin"].forEach((reg) => {
-    const ids = cs.filter((c) => c.region === reg).map((c) => c.id);
-    const rp = ids.map((id) => [PINS[id].x, PINS[id].y]);
-    if (!rp.length) return;
-    const hull = convexHull(rp);
-    HULLS[reg] = hull;
-    const hp = hull.length ? hull : rp;
-    REGLABEL[reg] = {
-      x: hp.reduce((s, p) => s + p[0], 0) / hp.length,
-      y: hp.reduce((s, p) => s + p[1], 0) / hp.length
-    };
-  });
 }
-
-function mapBox() {
-  const el = $("#ctMap");
-  if (!el) return { W: 0, H: 0 };
-  return { W: el.clientWidth, H: el.clientHeight };
-}
-// 2.1: items를 주면 그 핀들만 감싸게 맞춘다(코트 57 / 샵 22 각각의 전체 보기)
-function boundsOf(items) {
-  if (!items || !items.length) return BOUNDS;
-  const ps = items.map((c) => PINS[c.id]).filter(Boolean);
-  if (!ps.length) return BOUNDS;
-  const minX = Math.min.apply(null, ps.map((p) => p.x)), maxX = Math.max.apply(null, ps.map((p) => p.x));
-  const minY = Math.min.apply(null, ps.map((p) => p.y)), maxY = Math.max.apply(null, ps.map((p) => p.y));
-  return { minX, maxX, minY, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
-}
-function fitAll(items) {
-  const { W, H } = mapBox();
-  if (W < 10 || H < 10) return;
-  const b = boundsOf(items);
-  if (!b) return;
-  const aspect = W / H, pad = 1.14;
-  const spanW = Math.max(b.w * pad, b.h * pad * aspect);
-  mapView.cx = b.cx; mapView.cy = b.cy;
-  mapView.span = Math.max(3, Math.min(120, spanW));
-}
-function viewRect() {
-  const { W, H } = mapBox();
-  const spanH = mapView.span * H / Math.max(1, W);
-  return { left: mapView.cx - mapView.span / 2, top: mapView.cy - spanH / 2, spanW: mapView.span, spanH, W, H };
-}
-function toScreen(x, y, vb) {
-  return { px: (x - vb.left) / vb.spanW * vb.W, py: (y - vb.top) / vb.spanH * vb.H };
+function courtLL(c) {
+  const p = PINS[c.id];
+  if (p) return unproj(p.x, p.y);
+  return c.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
 }
 function pinchClass(c) {
   if (c.booking_state === "unavailable") return "off";
-  if (c.kind === "shop") return "shop";   // 2.0: 용품·스트링 샵 = 주황(#ea580c)
+  if (c.kind === "shop") return "shop";
   if (c.kind === "private") return "private";
   return "public";
-}
-
-let simpleRaf = 0;
-function scheduleSimpleRender() {
-  if (simpleRaf) return;
-  simpleRaf = requestAnimationFrame(() => { simpleRaf = 0; if (state.mapMode !== "osm") renderMapSimple(state.lastItems || []); });
-}
-function simpleZoomAt(factor, sx, sy) {
-  const { W, H } = mapBox();
-  if (W < 10 || H < 10) return;
-  if (!mapView.initialized) fitAll(state.lastItems);
-  const vb = viewRect();
-  const newSpan = Math.max(1.5, Math.min(120, vb.spanW * factor));
-  const newSpanH = newSpan * H / Math.max(1, W);
-  const wx = vb.left + sx * vb.spanW / W, wy = vb.top + sy * vb.spanH / H;
-  mapView.cx = wx + (W / 2 - sx) * newSpan / W;
-  mapView.cy = wy + (H / 2 - sy) * newSpanH / H;
-  mapView.span = newSpan;
-  mapView.initialized = true;
-}
-function osmZoomAt(factor, sx, sy) {
-  const map = $("#ctMap");
-  if (!map) return;
-  const W = map.clientWidth, H = map.clientHeight;
-  if (W < 10 || H < 10) return;
-  const z0 = osm.z;
-  const z1 = Math.max(OSM_MIN_Z, Math.min(OSM_MAX_Z, Math.round(z0 + Math.log(factor) / Math.LN2)));
-  const wx = mercX(osm.lng, z0) - W / 2 + sx, wy = mercY(osm.lat, z0) - H / 2 + sy;
-  const lng = invMercX(wx, z0), lat = invMercY(wy, z0);
-  osm.z = z1;
-  osm.lng = invMercX(mercX(lng, z1) - sx + W / 2, z1);
-  osm.lat = Math.max(-85, Math.min(85, invMercY(mercY(lat, z1) - sy + H / 2, z1)));
-  osm.init = true;
-}
-function zoomMap(f) {
-  if (state.mapMode === "kakao" && kk.map) {
-    const lv = kk.map.getLevel();
-    kk.map.setLevel(Math.max(1, Math.min(14, lv + (f >= 1 ? -1 : 1))), { animate: false });
-    return;
-  }
-  const { W, H } = mapBox();
-  if (W < 10 || H < 10) return;
-  if (state.mapMode === "osm") { osmZoomAt(f, W / 2, H / 2); renderOsm(state.lastItems || []); return; }
-  simpleZoomAt(1 / f, W / 2, H / 2);
-  renderMapSimple(state.lastItems || []);
-}
-function centerOnGeo(span) {
-  if (!state.geo) return;
-  const p = proj(state.geo.lat, state.geo.lng);
-  mapView.cx = p.x; mapView.cy = p.y;
-  if (span) mapView.span = span;
-  mapView.initialized = true;
 }
 function nearestCourtKm(g) {
   let best = Infinity;
@@ -595,134 +465,150 @@ function nearestCourtKm(g) {
   }
   return best;
 }
-function focusAroundGeo() {
-  if (!state.geo) return;
-  const near = nearestCourtKm(state.geo);
-  if (near <= 25) {
-    const { W, H } = mapBox();
-    const aspect = W / Math.max(1, H);
-    let span = near < 1 ? 8 : 12;
-    if (aspect > 1.5) span = span * aspect * 0.75;
-    centerOnGeo(span);
-  } else { fitAll(state.lastItems); mapView.initialized = true; }
-}
-function ensurePinVisible(c) {
-  if (state.mapMode === "kakao" && kk.map) {
-    const pos = kakaoPos(c);
-    if (pos) kk.map.panTo(pos);
-    return;
-  }
-  const p = PINS[c.id]; if (!p) return;
-  const { W, H } = mapBox(); if (W < 10) return;
-  const spanH = mapView.span * H / W;
-  const l = mapView.cx - mapView.span / 2, t = mapView.cy - spanH / 2;
-  const mx = 0.14 * mapView.span, my = 0.14 * spanH;
-  if (p.x < l + mx || p.x > l + mapView.span - mx || p.y < t + my || p.y > t + spanH - my) {
-    mapView.cx = p.x; mapView.cy = p.y;
-  }
-}
 
-// ── 웹 PWA: 카카오맵 JS SDK (코트·예약 탭) ─────────────────────────────────
-// · 활성 조건: Kakao Developers 앱 '스윙체크'(ID 1706519) 플랫폼 → Web 도메인에
-//   https://choikg9968.github.io 등록 후. 미등록이면 SDK가 401을 돌려준다.
-// · 도메인 미등록(401) · 오프라인 · 차단 시: 조용한 1줄 배너 + 기존 OSM 파스텔 지도로 폴백.
+// ── 카카오맵 단독 지도 (JS SDK + services 라이브러리) ─────────────────────────
+// · 지도는 카카오맵 하나뿐이다. SVG 약도·OSM 지도·지도 종류 토글은 2026-12-22 제거.
+// · SDK가 정말 안 읽힐 때(오프라인·차단)만 지도 위 최소 오류 안내(#ctKakaoErr)를 띄운다.
+// · 확인된 코트 57곳·샵 22곳은 연두 테두리 핀(verified), 전국 실시간 결과는
+//   kakao.maps.services.Places() 검색(useMapBounds·DISTANCE)으로 받아 정규화 이름 또는
+//   80m 이내 중복을 뺀 뒤 다른 모양 핀(틸=코트, 주황=샵)으로 그린다.
 const KAKAO_JS_KEY = "c69d361f5f5e76519c75f9a795a235e0";
-const KAKAO_SDK_SRC = "https://dapi.kakao.com/v2/maps/sdk.js?appkey=" + KAKAO_JS_KEY + "&autoload=false";
-const KAKAO_FALLBACK_MSG = "카카오맵 도메인 등록 후 활성화됩니다 · 현재 기본 지도 표시";
+const KAKAO_SDK_SRC = "https://dapi.kakao.com/v2/maps/sdk.js?appkey=" + KAKAO_JS_KEY + "&autoload=false&libraries=services";
+const LIVE_DEDUPE_METERS = 80;
+const LIVE_MAX = 30;
+const LIVE_PAGE_SIZE = 15;
+const LIVE_COOLDOWN_MS = 2200;
+const LIVE_KEYWORDS = { courts: ["테니스장"], shops: ["테니스용품", "테니스 스트링"] };
+const LIVE_TAB_LABEL = { courts: "주변 테니스장", shops: "주변 테니스 용품·스트링 샵" };
+const MY_LOC_TOAST = "위치 권한을 허용하면 내 주변 코트를 보여 드려요";
+
 const kk = {
-  status: "idle",        // idle | loading | ready | failed
+  status: "idle",            // idle | loading | ready | failed
   error: "",
   map: null,
-  overlays: new Map(),   // court id -> { overlay, btn }
-  info: null,            // 선택 코트 안내 CustomOverlay
-  me: null,              // 내 위치(기준점) CustomOverlay
+  overlays: new Map(),       // 확인 코트·샵 id -> { overlay, btn }
+  liveOverlays: new Map(),   // 카카오 실시간 장소 id -> { overlay, btn }
+  info: null,                // 선택 항목 안내 CustomOverlay
+  me: null,                  // 내 위치(파란 glow 점) CustomOverlay
+  meEl: null,
+  meCircle: null,            // GPS 정확도 원(kakao.maps.Circle)
+  places: null,              // kakao.maps.services.Places
   itemsSig: "",
+  liveSig: "",
   focusedSig: "",
-  pendingFocus: false
+  pendingFocus: false,
+  liveByTab: { courts: [], shops: [] },
+  liveStatus: { courts: "", shops: "" },
+  lastSearch: { sig: "", tab: "", at: 0 },
+  searchTimer: 0,
+  searching: false,
+  searchSeq: 0,
+  searchPending: null,
+  idleBound: false
 };
-
-function kakaoBanner(text, show) {
-  const el = $("#ctKakaoBanner");
-  if (!el) return;
-  if (show && text) { el.textContent = text; el.hidden = false; }
-  else { el.hidden = true; el.textContent = ""; }
-}
-
-function loadKakaoMaps() {
-  return new Promise((resolve, reject) => {
-    if (window.kakao && window.kakao.maps && typeof window.kakao.maps.load === "function") { resolve(); return; }
-    let settled = false;
-    const done = (fn, arg) => { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
-    const timer = setTimeout(() => done(reject, new Error("카카오맵 SDK 시간 초과")), 7000);
-    const sc = document.createElement("script");
-    sc.src = KAKAO_SDK_SRC;
-    sc.async = true;
-    sc.setAttribute("data-kakao-sdk", "1");
-    sc.onload = () => {
-      if (!(window.kakao && window.kakao.maps && typeof window.kakao.maps.load === "function")) {
-        done(reject, new Error("카카오맵 SDK 객체 없음")); return;
-      }
-      try {
-        window.kakao.maps.load(() => done(resolve));
-      } catch (e) { done(reject, e); }
-    };
-    sc.onerror = () => done(reject, new Error("카카오맵 SDK 로드 실패 (도메인 미등록 401 포함)"));
-    document.head.appendChild(sc);
-  });
-}
 
 function kakaoPos(c) {
   if (!window.kakao || !kakao.maps) return null;
-  const ll = osmCourtLL(c);
+  const ll = courtLL(c);
   return ll ? new kakao.maps.LatLng(ll.lat, ll.lng) : null;
 }
-
 function kkPinClass(c, sel) {
-  return "ct-pin kk-pin " + pinchClass(c) + (c.id === sel ? " sel" : "");
+  return "ct-pin kk-pin verified " + pinchClass(c) + (c.id === sel ? " sel" : "");
+}
+function safeHttpUrl(u) {
+  const s = String(u || "").trim();
+  return /^https?:\/\//i.test(s) ? s : "";
+}
+function telHref(phone) { return String(phone || "").replace(/[^0-9+]/g, ""); }
+function kakaoToUrl(name, lat, lng) {
+  return "https://map.kakao.com/link/to/" + encodeURIComponent(name) + "," + Number(lat).toFixed(6) + "," + Number(lng).toFixed(6);
+}
+
+function kkShowError(show) {
+  const el = $("#ctKakaoErr");
+  if (el) el.hidden = !show;
+  const box = $("#ctKakao");
+  if (box) box.hidden = !!show;
 }
 
 function ensureKakao() {
-  if (kk.status !== "idle") return;
+  if (kk.status !== "idle") return;     // loading/ready는 유지, failed는 '다시 시도'로만 재시도
   const v = $("#courtsView");
   if (!v || v.hidden) return;            // 코트·예약 탭을 실제로 열었을 때만 SDK를 읽는다
   if (state.tab !== "courts" && state.tab !== "shops") return;
   activateKakao();
 }
 
+function loadKakaoMaps() {
+  return new Promise((resolve, reject) => {
+    const has = () => window.kakao && window.kakao.maps && typeof window.kakao.maps.load === "function";
+    if (has()) { resolve(); return; }
+    let settled = false;
+    const done = (fn, arg) => { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
+    const timer = setTimeout(() => done(reject, new Error("카카오맵 SDK 시간 초과")), 8000);
+    document.querySelectorAll("script[data-kakao-sdk]").forEach((n) => { try { n.parentNode.removeChild(n); } catch (e) { /* ignore */ } });
+    const sc = document.createElement("script");
+    sc.src = KAKAO_SDK_SRC;
+    sc.async = true;
+    sc.setAttribute("data-kakao-sdk", "1");
+    sc.onload = () => {
+      if (!has()) { done(reject, new Error("카카오맵 SDK 객체 없음")); return; }
+      try { window.kakao.maps.load(() => done(resolve)); } catch (e) { done(reject, e); }
+    };
+    sc.onerror = () => done(reject, new Error("카카오맵 SDK 로드 실패 (오프라인·차단)"));
+    document.head.appendChild(sc);
+  });
+}
+
+function initKakaoMap() {
+  const box = $("#ctKakao");
+  if (!box) throw new Error("카카오맵 컨테이너 없음");
+  box.hidden = false;
+  box.innerHTML = "";
+  kk.map = new kakao.maps.Map(box, {
+    center: new kakao.maps.LatLng(GEO.lat0, GEO.lng0),
+    level: 8
+  });
+  // 내 위치: 흰 링 + 파란 점 + 두 겹 펄스 헤일로 — zIndex 최상위(확인 핀 3·6, 실시간 4·8, 안내 20보다 위)
+  const meEl = document.createElement("div");
+  meEl.className = "ct-kk-me gps";
+  meEl.id = "ctKakaoMe";
+  meEl.innerHTML = '<span class="ct-kk-me-halo" aria-hidden="true"></span>' +
+    '<span class="ct-kk-me-halo h2" aria-hidden="true"></span>' +
+    '<span class="ct-kk-me-dot" aria-hidden="true"></span>' +
+    '<span class="ct-kk-me-tag">내 위치</span>';
+  kk.meEl = meEl;
+  kk.me = new kakao.maps.CustomOverlay({
+    position: new kakao.maps.LatLng(GEO.lat0, GEO.lng0),
+    content: meEl, xAnchor: 0.5, yAnchor: 0.5, zIndex: 30
+  });
+  // 실시간 장소 검색 (libraries=services)
+  kk.places = (window.kakao.maps.services && typeof kakao.maps.services.Places === "function")
+    ? new kakao.maps.services.Places(kk.map) : null;
+  // 지도 이동·줌이 멈추면(idle) 현재 화면을 디바운스 자동 검색
+  if (!kk.idleBound && kakao.maps.event && typeof kakao.maps.event.addListener === "function") {
+    kk.idleBound = true;
+    kakao.maps.event.addListener(kk.map, "idle", onKakaoIdle);
+  }
+  kk.status = "ready";
+  kk.error = "";
+  kk.itemsSig = "";
+  kk.liveSig = "";
+  kk.focusedSig = "";
+  kk.lastSearch = { sig: "", tab: "", at: 0 };
+  kkShowError(false);
+  renderKakao(state.lastItems || []);
+  scheduleAreaSearch({ debounce: 700 });
+}
+
 function activateKakao() {
   if (kk.status === "loading" || kk.status === "ready") return;
   kk.status = "loading";
   kk.error = "";
+  kkShowError(false);
+  renderMapCount();
   loadKakaoMaps().then(() => {
-    try {
-      const box = $("#ctKakao");
-      if (!box) throw new Error("카카오맵 컨테이너 없음");
-      box.hidden = false;
-      box.innerHTML = "";
-      kk.map = new kakao.maps.Map(box, {
-        center: new kakao.maps.LatLng(GEO.lat0, GEO.lng0),
-        level: 8
-      });
-      const meEl = document.createElement("div");
-      meEl.className = "ct-map-me ct-kk-me";
-      meEl.id = "ctKakaoMe";
-      meEl.innerHTML = "<i></i>";
-      kk.me = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(GEO.lat0, GEO.lng0), content: meEl, xAnchor: 0.5, yAnchor: 0.5, zIndex: 4 });
-      kk.status = "ready";
-      kk.itemsSig = "";
-      kk.focusedSig = "";
-      state.mapMode = "kakao";
-      const mapEl = $("#ctMap");
-      if (mapEl) mapEl.classList.add("kakao-on");
-      const mm = $("#ctMapMode");
-      if (mm) mm.hidden = true;
-      const osmEl = $("#ctOsm");
-      if (osmEl) osmEl.hidden = true;
-      kakaoBanner("", false);
-      renderKakao(state.lastItems || []);
-    } catch (e) {
-      kakaoFail(e);
-    }
+    try { initKakaoMap(); } catch (e) { kakaoFail(e); }
   }).catch((e) => kakaoFail(e));
 }
 
@@ -730,13 +616,35 @@ function kakaoFail(err) {
   kk.status = "failed";
   kk.error = String((err && err.message) || err || "");
   kk.map = null;
-  const mapEl = $("#ctMap");
-  if (mapEl) mapEl.classList.remove("kakao-on");
-  const box = $("#ctKakao");
-  if (box) { box.hidden = true; box.innerHTML = ""; }
-  if (state.mapMode !== "osm") setMapMode("osm");
-  kakaoBanner(KAKAO_FALLBACK_MSG, true);
-  if (state.tab === "courts" || state.tab === "shops") renderOsm(state.lastItems || []);
+  kk.places = null;
+  kk.overlays.forEach((o) => { try { o.overlay.setMap(null); } catch (e) { /* ignore */ } });
+  kk.overlays.clear();
+  kk.liveOverlays.forEach((o) => { try { o.overlay.setMap(null); } catch (e) { /* ignore */ } });
+  kk.liveOverlays.clear();
+  if (kk.info) { try { kk.info.setMap(null); } catch (e) { /* ignore */ } kk.info = null; }
+  if (kk.meCircle) { try { kk.meCircle.setMap(null); } catch (e) { /* ignore */ } kk.meCircle = null; }
+  if (kk.me) { try { kk.me.setMap(null); } catch (e) { /* ignore */ } }
+  kk.itemsSig = "";
+  kk.liveSig = "";
+  kk.searchSeq++;
+  kk.searching = false;
+  clearTimeout(kk.searchTimer);
+  setAreaSearchBusy(false);
+  kkShowError(true);
+  renderLiveList();
+  renderMapCount();
+}
+
+function kakaoRetry() {
+  if (kk.status === "loading" || kk.status === "ready") return;
+  kk.status = "idle";
+  kk.error = "";
+  kkShowError(false);
+  activateKakao();
+}
+
+function kakaoHideInfo() {
+  if (kk.info) kk.info.setMap(null);
 }
 
 function kakaoFitAll(items) {
@@ -744,23 +652,70 @@ function kakaoFitAll(items) {
   const b = new kakao.maps.LatLngBounds();
   let n = 0;
   (items && items.length ? items : (DATA ? DATA.courts : [])).forEach((c) => {
-    const ll = osmCourtLL(c);
+    const ll = courtLL(c);
     if (!ll) return;
     b.extend(new kakao.maps.LatLng(ll.lat, ll.lng)); n++;
   });
   if (n) kk.map.fitBounds(b);
 }
 
-function kakaoRenderMe() {
-  if (!kk.map || !kk.me) return;
-  if (!state.geo) { kk.me.setMap(null); return; }
+function kakaoFocusGeo(opts) {
+  if (!kk.map || !state.geo) return;
+  const o = opts || {};
+  const near = nearestCourtKm(state.geo);
+  let level;
+  if (state.geoKind === "gps") level = near < 0.8 ? 4 : (near < 3 ? 5 : 6);
+  else level = near < 1.5 ? 4 : (near < 6 ? 6 : 8);
   const pos = new kakao.maps.LatLng(state.geo.lat, state.geo.lng);
-  kk.me.setPosition(pos);
-  kk.me.setMap(kk.map);
+  if (o.smooth) {
+    if (typeof kk.map.panTo === "function") kk.map.panTo(pos); else kk.map.setCenter(pos);
+    kk.map.setLevel(level, { animate: true });
+  } else {
+    kk.map.setCenter(pos);
+    kk.map.setLevel(level, { animate: false });
+  }
 }
 
-function kakaoHideInfo() {
-  if (kk.info) kk.info.setMap(null);
+function kakaoRenderMe() {
+  if (!kk.map || !kk.me) return;
+  if (!state.geo) {
+    kk.me.setMap(null);
+    if (kk.meCircle) kk.meCircle.setMap(null);
+    return;
+  }
+  const gps = state.geoKind === "gps";
+  const pos = new kakao.maps.LatLng(state.geo.lat, state.geo.lng);
+  kk.me.setPosition(pos);
+  if (kk.meEl) {
+    kk.meEl.className = "ct-kk-me " + (gps ? "gps" : "ref");
+    const tag = kk.meEl.querySelector(".ct-kk-me-tag");
+    if (tag) tag.textContent = gps ? "내 위치" : (state.geoLabel || "기준 위치");
+  }
+  kk.me.setMap(kk.map);
+  // GPS 정확도 원(부드러운 반투명 파랑)
+  if (gps && typeof kakao.maps.Circle === "function") {
+    const r = Math.max(30, Math.min(400, Number(state.geoAcc) || 60));
+    if (!kk.meCircle) {
+      kk.meCircle = new kakao.maps.Circle({
+        center: pos, radius: r, strokeWeight: 1, strokeColor: "#2563EB", strokeOpacity: 0.55,
+        strokeStyle: "solid", fillColor: "#60A5FA", fillOpacity: 0.16
+      });
+      kk.meCircle.setMap(kk.map);
+    } else {
+      if (typeof kk.meCircle.setPosition === "function") kk.meCircle.setPosition(pos);
+      if (typeof kk.meCircle.setRadius === "function") kk.meCircle.setRadius(r);
+      kk.meCircle.setMap(kk.map);
+    }
+  } else if (kk.meCircle) {
+    kk.meCircle.setMap(null);
+  }
+}
+
+function ensurePinVisible(c) {
+  if (kk.status === "ready" && kk.map) {
+    const pos = kakaoPos(c);
+    if (pos && typeof kk.map.panTo === "function") kk.map.panTo(pos);
+  }
 }
 
 function kakaoShowInfo(c) {
@@ -779,7 +734,7 @@ function kakaoShowInfo(c) {
       '<button type="button" class="ct-kk-detail" data-open="' + esc(c.id) + '">상세' + (isShop(c) ? "·스토어" : "·예약") + "</button>" +
     "</div>";
   if (!kk.info) {
-    kk.info = new kakao.maps.CustomOverlay({ position: p, content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 10 });
+    kk.info = new kakao.maps.CustomOverlay({ position: p, content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 20 });
     kk.info.setMap(kk.map);
   } else {
     kk.info.setPosition(p);
@@ -788,8 +743,159 @@ function kakaoShowInfo(c) {
   }
 }
 
+// ── 카카오 실시간 검색 결과: 거리·안내 ──────────────────────────────────────
+function liveDist(l) {
+  if (state.geo) return haversine(state.geo.lat, state.geo.lng, l.lat, l.lng);
+  if (l.distance != null && l.distance !== "" && isFinite(Number(l.distance))) return Number(l.distance) / 1000;
+  return null;
+}
+
+function kakaoShowLiveInfo(l) {
+  if (!kk.map || !window.kakao) return;
+  const pos = new kakao.maps.LatLng(l.lat, l.lng);
+  const d = liveDist(l);
+  const tel = telHref(l.phone);
+  const to = kakaoToUrl(l.name, l.lat, l.lng);
+  const pu = safeHttpUrl(l.place_url);
+  const el = document.createElement("div");
+  el.className = "ct-kk-info ct-kk-info-live";
+  el.innerHTML =
+    '<span class="ct-kk-live-badge">카카오 실시간 · 예약 정보 없음</span>' +
+    "<b>" + esc(l.name) + "</b>" +
+    '<span class="ct-kk-sub">' + esc([l.category, l.address, d != null ? distText(d) : ""].filter(Boolean).join(" · ") || "주소 정보 없음") + "</span>" +
+    '<span class="ct-kk-honest">예약 오픈일 정보 없음 · 장소 상세/전화 확인</span>' +
+    '<div class="ct-kk-actions">' +
+      (l.phone ? '<a class="ct-kk-tel" href="tel:' + esc(tel) + '">전화</a>' : "") +
+      '<a class="ct-kk-nav" href="' + esc(to) + '" target="_blank" rel="noopener">카카오맵 길찾기</a>' +
+      (pu ? '<a class="ct-kk-place" href="' + esc(pu) + '" target="_blank" rel="noopener">장소 상세</a>' : "") +
+    "</div>";
+  if (!kk.info) {
+    kk.info = new kakao.maps.CustomOverlay({ position: pos, content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 20 });
+    kk.info.setMap(kk.map);
+  } else {
+    kk.info.setPosition(pos);
+    kk.info.setContent(el);
+    kk.info.setMap(kk.map);
+  }
+}
+
+function liveCardHTML(l) {
+  const d = liveDist(l);
+  const tel = telHref(l.phone);
+  const to = kakaoToUrl(l.name, l.lat, l.lng);
+  const pu = safeHttpUrl(l.place_url);
+  const sel = state.liveSelected === l.id;
+  return '<article class="ct-card ct-live-card' + (sel ? " kk-sel" : "") + '" data-live-id="' + esc(l.id) + '">' +
+    '<div class="ct-card-head"><div><h3 class="ct-card-title"><button type="button" class="ct-title-btn" data-live-open="' + esc(l.id) + '">' + esc(l.name) + '</button></h3>' +
+    '<p class="ct-card-sub">' + esc(l.category || "카카오 장소") + '</p></div></div>' +
+    '<div class="ct-badges"><span class="ct-badge live">카카오 실시간</span>' +
+      (d != null ? '<span class="ct-badge dist" data-dist="' + d.toFixed(3) + '">' + distText(d) + '</span>' : "") +
+    '</div>' +
+    '<div class="ct-kv"><span class="ct-k">주소</span>' + esc(l.address || "주소 정보 없음") + '</div>' +
+    (l.phone ? '<div class="ct-kv"><span class="ct-k">전화</span><a href="tel:' + esc(tel) + '">' + esc(l.phone) + '</a></div>' : "") +
+    '<p class="ct-note">예약 오픈일 정보 없음 · 장소 상세/전화 확인</p>' +
+    '<div class="ct-actions">' +
+      '<a class="ct-btn fill" href="' + esc(to) + '" target="_blank" rel="noopener">카카오맵 길찾기</a>' +
+      (pu ? '<a class="ct-btn" href="' + esc(pu) + '" target="_blank" rel="noopener">카카오 장소 상세</a>' : "") +
+      (l.phone ? '<a class="ct-btn" href="tel:' + esc(tel) + '">전화</a>' : "") +
+    '</div>' +
+    '</article>';
+}
+
+function renderLiveList() {
+  const body = $("#ctLiveBody");
+  if (!body) return;
+  const isFind = state.tab === "courts" || state.tab === "shops";
+  if (!isFind || kk.status !== "ready") { body.hidden = true; return; }
+  const tab = state.tab;
+  const lives = kk.liveByTab[tab] || [];
+  const status = kk.liveStatus[tab] || "";
+  const title = $("#ctLiveTitle");
+  if (title) title.textContent = "카카오 실시간 검색 · " + (LIVE_TAB_LABEL[tab] || "주변 장소");
+  const st = $("#ctLiveStatus");
+  if (st) st.textContent = status;
+  const list = $("#ctLiveList");
+  if (list) list.innerHTML = lives.length ? lives.map(liveCardHTML).join("") : "";
+  body.hidden = !(lives.length || status);
+}
+
+function renderMapCount() {
+  const mc = $("#ctMapCount");
+  if (!mc) return;
+  const isShops = state.tab === "shops";
+  const items = state.lastItems || [];
+  const verifiedN = items.filter((c) => courtLL(c)).length;
+  const liveN = (kk.liveByTab[state.tab] || []).length;
+  const nearOn = isShops ? state.shops.sortNear : state.sortNear;
+  const parts = ["확인 " + verifiedN + "곳"];
+  if (kk.status === "failed") {
+    parts.push("카카오맵을 불러오지 못했어요 · 인터넷 연결 후 다시 시도");
+  } else if (kk.status === "loading") {
+    parts.push("카카오맵 준비 중…");
+  } else {
+    const st = kk.liveStatus[state.tab] || "";
+    if (st === "주변 검색 중…") parts.push(st);
+    else if (liveN > 0) parts.push("카카오 실시간 " + liveN + "곳");
+    else if (st) parts.push(st);
+    if (kk.status === "ready") parts.push("카카오맵");
+    if (nearOn && state.geo) parts.push("가까운 순(" + state.geoLabel + ")");
+  }
+  mc.textContent = parts.join(" · ");
+}
+
+function renderKakaoLive() {
+  if (!kk.map || !window.kakao) return;
+  if (state.tab !== "courts" && state.tab !== "shops") return;
+  const tab = state.tab;
+  const lives = kk.liveByTab[tab] || [];
+  if (state.liveSelected && !lives.some((l) => l.id === state.liveSelected)) state.liveSelected = null;
+  const sel = state.liveSelected;
+  const sig = tab + "|" + lives.map((l) => l.id).join(",") + "|" + (sel || "");
+  if (kk.liveSig !== sig) {
+    const keep = new Set(lives.map((l) => l.id));
+    kk.liveOverlays.forEach((o, id) => {
+      if (!keep.has(id)) { o.overlay.setMap(null); kk.liveOverlays.delete(id); }
+    });
+    lives.forEach((l) => {
+      let o = kk.liveOverlays.get(l.id);
+      if (!o) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.kklive = l.id;
+        btn.setAttribute("aria-label", l.name);
+        btn.innerHTML = "<i></i>";
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          kakaoSelectLive(l.id, { scroll: true });
+        });
+        const overlay = new kakao.maps.CustomOverlay({
+          position: new kakao.maps.LatLng(l.lat, l.lng), content: btn,
+          xAnchor: 0.5, yAnchor: 0.5, zIndex: l.id === sel ? 8 : 4
+        });
+        overlay.setMap(kk.map);
+        o = { overlay: overlay, btn: btn };
+        kk.liveOverlays.set(l.id, o);
+      }
+      o.btn.className = "ct-pin kk-pin live" + (tab === "shops" ? " live-shop" : "") + (l.id === sel ? " sel" : "");
+      o.btn.setAttribute("aria-pressed", l.id === sel ? "true" : "false");
+    });
+    kk.liveSig = sig;
+  }
+  renderLiveList();
+  const liveSel = sel ? lives.find((l) => l.id === sel) : null;
+  if (liveSel) {
+    kakaoShowLiveInfo(liveSel);
+  } else if (state.selected) {
+    const c = (state.lastItems || []).find((x) => x.id === state.selected);
+    if (c) kakaoShowInfo(c); else kakaoHideInfo();
+  } else {
+    kakaoHideInfo();
+  }
+}
+
 function kakaoSelect(id, opts) {
   state.selected = id;
+  state.liveSelected = null;
   renderKakao(state.lastItems || []);
   const o = opts || {};
   if (!o.scroll) return;
@@ -802,9 +908,29 @@ function kakaoSelect(id, opts) {
   }
 }
 
+function kakaoSelectLive(id, opts) {
+  const l = (kk.liveByTab[state.tab] || []).find((x) => x.id === id);
+  if (!l) return;
+  state.liveSelected = id;
+  state.selected = null;
+  if (kk.status === "ready" && kk.map && typeof kk.map.panTo === "function") {
+    kk.map.panTo(new kakao.maps.LatLng(l.lat, l.lng));
+  }
+  renderKakao(state.lastItems || []);
+  const o = opts || {};
+  if (!o.scroll) return;
+  const card = document.querySelector('#ctLiveList .ct-live-card[data-live-id="' + id + '"]');
+  document.querySelectorAll("#courtsView .ct-card.kk-sel").forEach((x) => x.classList.remove("kk-sel"));
+  if (card) {
+    card.classList.add("kk-sel");
+    try { card.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) { card.scrollIntoView(); }
+  }
+}
+
 function renderKakao(items) {
   if (!kk.map || !window.kakao) return false;
   if (state.tab !== "courts" && state.tab !== "shops") return false;
+  items = items || [];
   const sel = state.selected;
   const sig = state.tab + "|" + items.map((c) => c.id).join(",") + "|" + (sel || "");
   if (kk.itemsSig !== sig) {
@@ -834,516 +960,192 @@ function renderKakao(items) {
     });
     kk.itemsSig = sig;
   }
-  const selItem = sel ? items.find((c) => c.id === sel) : null;
-  if (selItem) kakaoShowInfo(selItem); else kakaoHideInfo();
 
   // 첫 렌더 · 탭/필터 변경 · 기준 위치 변경 → 시야 맞춤
   const fitSig = state.tab + "|" + items.map((c) => c.id).join(",");
   if (kk.pendingFocus && state.geo) {
     kk.pendingFocus = false;
     kk.focusedSig = fitSig;
-    const near = nearestCourtKm(state.geo);
-    kk.map.setLevel(near < 1.5 ? 4 : (near < 6 ? 6 : 8), { animate: false });
-    kk.map.setCenter(new kakao.maps.LatLng(state.geo.lat, state.geo.lng));
+    kakaoFocusGeo({ smooth: state.geoKind === "gps" });
+    if (state.geoKind === "gps") scheduleAreaSearch({ force: true, debounce: 350 });
   } else if (kk.focusedSig !== fitSig) {
     kk.focusedSig = fitSig;
-    if (state.geo) {
-      const near = nearestCourtKm(state.geo);
-      kk.map.setLevel(near < 1.5 ? 4 : (near < 6 ? 6 : 8), { animate: false });
-      kk.map.setCenter(new kakao.maps.LatLng(state.geo.lat, state.geo.lng));
-    } else {
-      kakaoFitAll(items);
-    }
+    if (state.geo) kakaoFocusGeo({ smooth: false });
+    else kakaoFitAll(items);
   }
   kakaoRenderMe();
-
-  const mc = $("#ctMapCount");
-  if (mc) {
-    const nearOn = state.tab === "shops" ? state.shops.sortNear : state.sortNear;
-    mc.textContent = "핀 " + items.filter((c) => osmCourtLL(c)).length + "곳" + (nearOn && state.geo ? " · 가까운 순(" + state.geoLabel + ")" : "") + " · 카카오맵";
-  }
+  renderKakaoLive();
+  renderMapCount();
   return true;
 }
 
 function renderMap(items) {
-  if (!DATA || !BOUNDS || !items) return;
+  if (!DATA) return;
   if (state.tab !== "courts" && state.tab !== "shops") return;
-  if (state.mapMode === "kakao") return renderKakao(items);
   ensureKakao();
-  if (state.mapMode === "osm") return renderOsm(items);
-  return renderMapSimple(items);
+  if (kk.status === "ready") renderKakao(items || state.lastItems || []);
+  else renderLiveList();
 }
 
-function renderMapSimple(items) {
-  const map = $("#ctMap"), svg = $("#ctMapSvg"), pinsEl = $("#ctMapPins");
-  if (!map || !svg || !pinsEl) return;
-  const W = map.clientWidth, H = map.clientHeight;
-  if (W < 10 || H < 10) { state.mapPending = true; return; }
-  state.mapPending = false;
-  if (!mapView.initialized) { fitAll(items); mapView.initialized = true; }
-  const vb = viewRect();
-  svg.setAttribute("viewBox", [vb.left, vb.top, vb.spanW, vb.spanH].map((v) => v.toFixed(4)).join(" "));
-  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-  const pxPerKm = W / vb.spanW;
-  const unit = vb.spanW / W;
-  const sel = state.selected;
+// ── 카카오 실시간 전국 장소 검색 (kakao.maps.services.Places) ────────────────
+function onKakaoIdle() {
+  if (kk.status !== "ready") return;
+  scheduleAreaSearch({ debounce: 900 });
+}
 
-  // 1) 격자
-  let s = '<rect class="ct-map-bg" x="' + vb.left.toFixed(3) + '" y="' + vb.top.toFixed(3) + '" width="' + vb.spanW.toFixed(3) + '" height="' + vb.spanH.toFixed(3) + '"></rect>';
-  const nw = unproj(vb.left, vb.top), se = unproj(vb.left + vb.spanW, vb.top + vb.spanH);
-  const step = vb.spanW > 35 ? 0.05 : (vb.spanW > 14 ? 0.02 : 0.01);
-  for (let la = Math.ceil(se.lat / step) * step; la <= nw.lat; la += step) {
-    const y = proj(la, GEO.lng0).y;
-    s += '<line class="ct-map-grid" x1="' + vb.left.toFixed(3) + '" x2="' + (vb.left + vb.spanW).toFixed(3) + '" y1="' + y.toFixed(3) + '" y2="' + y.toFixed(3) + '"></line>';
-  }
-  for (let lo = Math.ceil(nw.lng / step) * step; lo <= se.lng; lo += step) {
-    const x = proj(GEO.lat0, lo).x;
-    s += '<line class="ct-map-grid" y1="' + vb.top.toFixed(3) + '" y2="' + (vb.top + vb.spanH).toFixed(3) + '" x1="' + x.toFixed(3) + '" x2="' + x.toFixed(3) + '"></line>';
-  }
-  // 2) 권역 볼록껍질 + 라벨
-  ["suwon", "hwaseong", "yongin"].forEach((reg) => {
-    const hull = HULLS[reg];
-    if (!hull || hull.length < 3) return;
-    s += '<polygon class="ct-map-hull ct-hull-' + reg + '" points="' + hull.map((p) => p[0].toFixed(2) + "," + p[1].toFixed(2)).join(" ") + '"></polygon>';
-  });
-  ["suwon", "hwaseong", "yongin"].forEach((reg) => {
-    const q = REGLABEL[reg]; if (!q) return;
-    s += '<text class="ct-map-reg" x="' + q.x.toFixed(2) + '" y="' + q.y.toFixed(2) + '" font-size="' + (15 * unit).toFixed(3) + '" text-anchor="middle">' + REGION_NAME[reg] + '</text>';
-  });
-  // 3) 내 위치 기준 거리 동심원
-  if (state.geo) {
-    const g = proj(state.geo.lat, state.geo.lng);
-    [1, 3, 5, 10].forEach((r) => {
-      if (r * pxPerKm < 10) return;
-      s += '<circle class="ct-map-ring" cx="' + g.x.toFixed(3) + '" cy="' + g.y.toFixed(3) + '" r="' + r + '" fill="none"></circle>';
-      const lx = g.x + r * 0.7071 + 0.05, ly = g.y - r * 0.7071 - 0.06;
-      s += '<text class="ct-map-ring-label" x="' + lx.toFixed(3) + '" y="' + ly.toFixed(3) + '" font-size="' + (10 * unit).toFixed(3) + '">' + r + 'km</text>';
-    });
-  }
-  svg.innerHTML = s;
+function mapViewSig() {
+  if (!kk.map) return "";
+  try {
+    const c = kk.map.getCenter();
+    const lat = c.getLat(), lng = c.getLng();
+    const lv = typeof kk.map.getLevel === "function" ? kk.map.getLevel() : 0;
+    return [state.tab, Math.round(lat * 400) / 400, Math.round(lng * 400) / 400, lv].join("|");
+  } catch (e) { return state.tab + "|0|0|0"; }
+}
 
-  // 4) 핀 (현재 탭의 필터 결과만)
-  let pHtml = "";
-  for (const c of items) {
-    const p = PINS[c.id]; if (!p) continue;
-    const sc = toScreen(p.x, p.y, vb);
-    const off = sc.px < 0 || sc.px > W || sc.py < 0 || sc.py > H;
-    const d = courtDist(c);
-    const baseZ = d != null ? Math.max(10, 900 - Math.round(d * 10)) : 100;
-    const z = c.id === sel ? 2000 : baseZ;
-    const cls = "ct-pin " + pinchClass(c) + (c.id === sel ? " sel" : "");
-    pHtml += '<button type="button" class="' + cls + '" data-pin="' + esc(c.id) + '"' +
-      (off ? ' hidden' : '') +
-      (d != null ? ' data-dist="' + d.toFixed(3) + '"' : "") +
-      ' style="left:' + sc.px.toFixed(1) + 'px;top:' + sc.py.toFixed(1) + 'px;z-index:' + z + '"' +
-      ' aria-pressed="' + (c.id === sel) + '" aria-label="' + esc(c.name) + (d != null ? " · " + distText(d) : "") + '"><i></i></button>';
-  }
-  pinsEl.innerHTML = pHtml;
+function setAreaSearchBusy(on) {
+  const b = $("#ctAreaSearchBtn");
+  if (!b) return;
+  b.classList.toggle("busy", !!on);
+  b.setAttribute("aria-busy", on ? "true" : "false");
+}
 
-  // 5) 내 위치(또는 기준점) 빨간 점(#e11d48)
-  const me = $("#ctMapMe"), meLab = $("#ctMapMeLabel");
-  if (state.geo && me && meLab) {
-    const gp = proj(state.geo.lat, state.geo.lng);
-    const sc = toScreen(gp.x, gp.y, vb);
-    if (sc.px < -8 || sc.px > W + 8 || sc.py < -8 || sc.py > H + 8) { me.hidden = true; meLab.hidden = true; }
-    else {
-      me.hidden = false; me.dataset.kind = state.geoKind || "";
-      me.style.left = sc.px.toFixed(1) + "px"; me.style.top = sc.py.toFixed(1) + "px";
-      const lx = Math.max(44, Math.min(W - 44, sc.px)), ly = Math.min(H - 8, sc.py + 12);
-      meLab.hidden = false; meLab.style.left = lx.toFixed(1) + "px"; meLab.style.top = ly.toFixed(1) + "px";
-      meLab.textContent = state.geoLabel || "내 위치";
+function scheduleAreaSearch(opts) {
+  const o = opts || {};
+  if (kk.status !== "ready" || !kk.map || !kk.places) return;
+  if (state.tab !== "courts" && state.tab !== "shops") return;
+  clearTimeout(kk.searchTimer);
+  const delay = o.debounce != null ? o.debounce : 900;
+  kk.searchTimer = setTimeout(() => { kk.searchTimer = 0; runAreaSearch(o); }, Math.max(0, delay));
+}
+
+function normPlaceName(s) {
+  return String(s || "").toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[\s\-_.·\/,'"~!@#$%^&*+=:;?|\[\]{}<>]/g, "")
+    .replace(/테니스장|테니스코트|테니스용품|테니스스트링|테니스|실내코트|실외코트|실내|실외|루프탑|스포츠센터|스포츠|체육시설|체육관|코트|클럽|아카데미/g, "");
+}
+
+// 확인된 57곳·22곳과 겹치면 실시간 핀을 따로 그리지 않는다(정규화 이름 또는 80m 이내)
+function isVerifiedDuplicate(lat, lng, placeName, tab) {
+  if (!DATA) return false;
+  const pool = DATA.courts.filter((c) => (tab === "shops" ? isShop(c) : !isShop(c)));
+  const pn = normPlaceName(placeName);
+  for (const c of pool) {
+    if (c.lat != null && c.lng != null) {
+      if (haversine(lat, lng, c.lat, c.lng) * 1000 < LIVE_DEDUPE_METERS) return true;
     }
-  } else if (me) { me.hidden = true; if (meLab) meLab.hidden = true; }
-
-  // 6) 선택된 핀 라벨
-  const lab = $("#ctMapLabel");
-  if (lab) {
-    let c = null;
-    if (sel) { for (const x of items) { if (x.id === sel) { c = x; break; } } }
-    const p = c ? PINS[c.id] : null;
-    if (c && p) {
-      const sc = toScreen(p.x, p.y, vb);
-      if (sc.px < 0 || sc.px > W || sc.py < 0 || sc.py > H) lab.hidden = true;
-      else {
-        const d = courtDist(c);
-        const lx = Math.max(82, Math.min(W - 82, sc.px));
-        const ly = Math.max(30, sc.py - 18);
-        lab.hidden = false;
-        lab.style.left = lx.toFixed(1) + "px"; lab.style.top = ly.toFixed(1) + "px";
-        lab.textContent = c.name + (d != null ? " · " + distText(d) : "");
-      }
-    } else lab.hidden = true;
+    if (!pn) continue;
+    const cn = normPlaceName(c.name);
+    if (!cn) continue;
+    if (cn === pn) return true;
   }
-
-  // 7) 축척
-  const sb = $("#ctMapScale");
-  if (sb) {
-    const nice = [0.1, 0.2, 0.5, 1, 2, 3, 5, 10, 20, 30, 50];
-    let pick = nice[0];
-    for (const n of nice) { if (n * pxPerKm <= 92) pick = n; }
-    sb.innerHTML = '<i style="width:' + (pick * pxPerKm).toFixed(1) + 'px"></i><span>' + pick + ' km</span>';
-  }
-  // 8) 지도 머리말 개수
-  const mc = $("#ctMapCount");
-  if (mc) {
-    const nearOn = state.tab === "shops" ? state.shops.sortNear : state.sortNear;
-    mc.textContent = "핀 " + items.filter((c) => PINS[c.id]).length + "곳" + (nearOn && state.geo ? " · 가까운 순(" + state.geoLabel + ")" : "");
-  }
-  return true;
+  return false;
 }
 
-// ── 1.9: 실제 도로 지도(OpenStreetMap) 슬리피 맵 ──────────────────────────
-function mercX(lng, z) { return (lng + 180) / 360 * 256 * Math.pow(2, z); }
-function mercY(lat, z) {
-  const s = Math.sin(Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180);
-  return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * Math.pow(2, z);
-}
-function invMercX(x, z) { return x / (256 * Math.pow(2, z)) * 360 - 180; }
-function invMercY(y, z) {
-  const n = Math.PI - 2 * Math.PI * y / (256 * Math.pow(2, z));
-  return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-}
-function osmMetersPerPx(lat, z) { return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z); }
-function osmCourtLL(c) {
-  const p = PINS[c.id];
-  if (p) return unproj(p.x, p.y);
-  return c.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null;
-}
-function osmBoundsOf(items) {
-  const cs = (items && items.length ? items : DATA.courts);
-  let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, n = 0;
-  cs.forEach((c) => {
-    const ll = osmCourtLL(c); if (!ll) return;
-    n++; minLat = Math.min(minLat, ll.lat); maxLat = Math.max(maxLat, ll.lat);
-    minLng = Math.min(minLng, ll.lng); maxLng = Math.max(maxLng, ll.lng);
-  });
-  if (!n) return null;
-  return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
-}
-function osmFitAll(items) {
-  const { W, H } = mapBox();
-  const b = osmBoundsOf(items);
-  if (W < 10 || H < 10 || !b) return;
-  let z = OSM_MAX_Z;
-  for (; z >= OSM_MIN_Z; z--) {
-    const x0 = mercX(b.minLng, z), x1 = mercX(b.maxLng, z);
-    const y0 = mercY(b.maxLat, z), y1 = mercY(b.minLat, z);
-    if ((x1 - x0) <= W * 0.86 && (y1 - y0) <= H * 0.86) break;
+function runAreaSearch(opts) {
+  const o = opts || {};
+  if (kk.status !== "ready" || !kk.map || !kk.places) return;
+  if (state.tab !== "courts" && state.tab !== "shops") return;
+  const tab = state.tab;
+  const sig = mapViewSig();
+  if (!o.force && sig === kk.lastSearch.sig && tab === kk.lastSearch.tab) return;   // 같은 화면 반복 호출 방지
+  const now = Date.now();
+  if (!o.force && now - kk.lastSearch.at < LIVE_COOLDOWN_MS) {
+    // 쿼터 보호: 자동 검색은 최소 간격을 둔다
+    const wait = LIVE_COOLDOWN_MS - (now - kk.lastSearch.at) + 40;
+    kk.searchPending = { force: false };
+    clearTimeout(kk.searchTimer);
+    kk.searchTimer = setTimeout(() => { kk.searchTimer = 0; runAreaSearch({ force: false }); }, wait);
+    return;
   }
-  osm.z = Math.max(OSM_MIN_Z, Math.min(OSM_MAX_Z, z));
-  osm.lat = (b.minLat + b.maxLat) / 2;
-  osm.lng = (b.minLng + b.maxLng) / 2;
-}
-function osmFocusAroundGeo() {
-  if (!state.geo) return false;
-  const near = nearestCourtKm(state.geo);
-  if (near > 25) return false;
-  const { W } = mapBox();
-  if (W < 10) return false;
-  const targetM = Math.max(2500, Math.min(20000, near * 1000 * 4.5));
-  let z = OSM_MAX_Z;
-  for (; z > OSM_MIN_Z; z--) {
-    if (W * osmMetersPerPx(state.geo.lat, z) >= targetM) break;
+  if (kk.searching) {
+    kk.searchPending = { force: !!o.force };
+    return;
   }
-  osm.z = Math.max(OSM_MIN_Z, Math.min(OSM_MAX_Z, z));
-  osm.lat = state.geo.lat; osm.lng = state.geo.lng;
-  return true;
-}
-function osmZoom(f) {
-  const z = Math.round(osm.z + Math.log(f) / Math.LN2);
-  osm.z = Math.max(OSM_MIN_Z, Math.min(OSM_MAX_Z, z));
-  scheduleOsmRender();
-}
-function scheduleOsmRender() {
-  if (osm.raf) return;
-  osm.raf = requestAnimationFrame(() => { osm.raf = 0; if (state.mapMode === "osm") renderOsm(state.lastItems || []); });
-}
-function osmShowError(show) {
-  const err = $("#ctOsmErr");
-  if (!err) return;
-  err.hidden = !show;
-  osm.errShown = !!show;
-}
-function osmTileState() {
-  const pending = osm.tilesReq - osm.tilesLoaded - osm.tilesFailed;
-  osmShowError(osm.tilesReq > 0 && osm.tilesLoaded === 0 && osm.tilesFailed > 0 && pending <= 0);
-}
-function osmDrawTiles(W, H, left, top) {
-  const box = $("#ctOsmTiles"); if (!box) return;
-  const z = osm.z;
-  if (osm.tileZ !== z) { box.innerHTML = ""; osm.tileEls = {}; osm.tileZ = z; osm.tilesReq = 0; osm.tilesLoaded = 0; osm.tilesFailed = 0; osmShowError(false); }
-  const n = Math.pow(2, z);
-  const x0 = Math.floor(left / 256), x1 = Math.floor((left + W - 1) / 256);
-  const y0 = Math.max(0, Math.floor(top / 256)), y1 = Math.min(n - 1, Math.floor((top + H - 1) / 256));
-  const keep = {};
-  for (let ty = y0; ty <= y1; ty++) {
-    for (let tx = x0; tx <= x1; tx++) {
-      const wx = ((tx % n) + n) % n;
-      const key = z + "/" + wx + "/" + ty;
-      keep[key] = true;
-      let img = osm.tileEls[key];
-      if (!img) {
-        img = document.createElement("img");
-        img.className = "ct-osm-tile"; img.alt = ""; img.draggable = false; img.decoding = "async";
-        img.setAttribute("data-tile", key);
-        osm.tilesReq++;
-        img.onload = () => { osm.tilesLoaded++; img.dataset.ok = "1"; osmTileState(); };
-        img.onerror = () => { osm.tilesFailed++; img.dataset.ok = "0"; osmTileState(); };
-        img.src = osmTileUrl(z, wx, ty);
-        box.appendChild(img);
-        osm.tileEls[key] = img;
-      }
-      img.style.left = (tx * 256 - left).toFixed(1) + "px";
-      img.style.top = (ty * 256 - top).toFixed(1) + "px";
+  kk.searching = true;
+  kk.searchPending = null;
+  kk.lastSearch = { sig: sig, tab: tab, at: now };
+  const seq = ++kk.searchSeq;
+  kk.liveStatus[tab] = "주변 검색 중…";
+  setAreaSearchBusy(true);
+  renderLiveList();
+  renderMapCount();
+
+  const keywords = LIVE_KEYWORDS[tab].slice();
+  const collected = [];
+  let pending = keywords.length;
+  let finished = false;
+  let hadError = false;
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(safety);
+    kk.searching = false;
+    setAreaSearchBusy(false);
+    if (seq !== kk.searchSeq) return;
+    if (state.tab === tab) {
+      const cleaned = [];
+      const seen = new Set();
+      collected.forEach((p) => {
+        if (cleaned.length >= LIVE_MAX) return;
+        const lat = Number(p.y), lng = Number(p.x);
+        if (!isFinite(lat) || !isFinite(lng)) return;
+        const pid = String(p.id || (lat.toFixed(5) + "," + lng.toFixed(5)));
+        if (seen.has(pid)) return;
+        seen.add(pid);
+        if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) return;
+        cleaned.push({
+          id: "live-" + pid, pid: pid,
+          name: p.place_name || "이름 없음",
+          category: p.category_name || "",
+          address: p.road_address_name || p.address_name || "",
+          phone: p.phone || "",
+          place_url: p.place_url || "",
+          lat: lat, lng: lng,
+          distance: (p.distance != null && p.distance !== "" && isFinite(Number(p.distance))) ? Number(p.distance) : null
+        });
+      });
+      kk.liveByTab[tab] = cleaned;
+      kk.liveStatus[tab] = cleaned.length ? ("검색 " + cleaned.length + "곳")
+        : (hadError ? "카카오 검색을 불러오지 못했어요" : "이 지역에서 카카오 검색 결과가 없어요");
+      renderKakaoLive();
+      renderMapCount();
+    } else {
+      kk.liveStatus[tab] = "";
     }
-  }
-  Object.keys(osm.tileEls).forEach((k) => {
-    if (keep[k]) return;
-    const im = osm.tileEls[k];
-    if (im.parentNode) im.parentNode.removeChild(im);
-    delete osm.tileEls[k];
-  });
-  osmTileState();
-}
-function renderOsm(items) {
-  if (!DATA || !BOUNDS || !items) return false;
-  const map = $("#ctMap"), osmEl = $("#ctOsm");
-  if (!map || !osmEl) return false;
-  const W = map.clientWidth, H = map.clientHeight;
-  if (W < 10 || H < 10) { state.mapPending = true; return false; }
-  state.mapPending = false;
-  if (!osm.init) { if (!osmFocusAroundGeo()) osmFitAll(items); osm.init = true; if (state.geo) osm.geoCentered = true; }
-  const z = osm.z;
-  const cx = mercX(osm.lng, z), cy = mercY(osm.lat, z);
-  const left = cx - W / 2, top = cy - H / 2;
-  osmDrawTiles(W, H, left, top);
-  const toXY = (lat, lng) => ({ x: mercX(lng, z) - left, y: mercY(lat, z) - top });
-  const sel = state.selected;
-
-  // 핀 (현재 탭의 필터 결과만 — 코트 탭 57 / 샵 탭 22)
-  let pHtml = "";
-  for (const c of items) {
-    const ll = osmCourtLL(c); if (!ll) continue;
-    const xy = toXY(ll.lat, ll.lng);
-    const off = xy.x < -14 || xy.x > W + 14 || xy.y < -14 || xy.y > H + 14;
-    const d = courtDist(c);
-    const baseZ = d != null ? Math.max(10, 900 - Math.round(d * 10)) : 100;
-    const cls = "ct-pin " + pinchClass(c) + (c.id === sel ? " sel" : "");
-    pHtml += '<button type="button" class="' + cls + '" data-pin="' + esc(c.id) + '"' + (off ? " hidden" : "") +
-      (d != null ? ' data-dist="' + d.toFixed(3) + '"' : "") +
-      ' style="left:' + xy.x.toFixed(1) + "px;top:" + xy.y.toFixed(1) + "px;z-index:" + (c.id === sel ? 2000 : baseZ) + '"' +
-      ' aria-pressed="' + (c.id === sel) + '" aria-label="' + esc(c.name) + (d != null ? " · " + distText(d) : "") + '"><i></i></button>';
-  }
-  const pinsEl = $("#ctOsmPins");
-  if (pinsEl) pinsEl.innerHTML = pHtml;
-
-  // 내 위치(또는 기준점) — 빨간 점(#e11d48)
-  const me = $("#ctOsmMe"), meLab = $("#ctOsmMeLabel");
-  if (state.geo && me && meLab) {
-    const xy = toXY(state.geo.lat, state.geo.lng);
-    if (xy.x < -10 || xy.x > W + 10 || xy.y < -10 || xy.y > H + 10) { me.hidden = true; meLab.hidden = true; }
-    else {
-      me.hidden = false; me.dataset.kind = state.geoKind || "";
-      me.style.left = xy.x.toFixed(1) + "px"; me.style.top = xy.y.toFixed(1) + "px";
-      const lx = Math.max(44, Math.min(W - 44, xy.x)), ly = Math.min(H - 8, xy.y + 12);
-      meLab.hidden = false; meLab.style.left = lx.toFixed(1) + "px"; meLab.style.top = ly.toFixed(1) + "px";
-      meLab.textContent = state.geoLabel || "내 위치";
+    if (kk.searchPending) {
+      const p = kk.searchPending;
+      kk.searchPending = null;
+      scheduleAreaSearch({ force: !!p.force, debounce: 80 });
     }
-  } else if (me) { me.hidden = true; if (meLab) meLab.hidden = true; }
+  };
+  const safety = setTimeout(() => { finish(); }, 9000);
+  const doneOne = () => { pending--; if (pending <= 0) finish(); };
 
-  // 선택 핀 라벨
-  const lab = $("#ctOsmLabel");
-  if (lab) {
-    let c = null;
-    if (sel) { for (const x of items) { if (x.id === sel) { c = x; break; } } }
-    const ll = c ? osmCourtLL(c) : null;
-    if (c && ll) {
-      const xy = toXY(ll.lat, ll.lng);
-      if (xy.x < 0 || xy.x > W || xy.y < 0 || xy.y > H) lab.hidden = true;
-      else {
-        const d = courtDist(c);
-        lab.hidden = false;
-        lab.style.left = Math.max(82, Math.min(W - 82, xy.x)).toFixed(1) + "px";
-        lab.style.top = Math.max(30, xy.y - 18).toFixed(1) + "px";
-        lab.textContent = c.name + (d != null ? " · " + distText(d) : "");
+  const sortBy = (window.kakao.maps.services && kakao.maps.services.SortBy && kakao.maps.services.SortBy.DISTANCE) || null;
+  keywords.forEach((kw) => {
+    let pages = 0;
+    const onResult = (data, status, pagination) => {
+      if (status === "ERROR") hadError = true;
+      if (status === "OK" && Array.isArray(data)) {
+        data.forEach((p) => collected.push(p));
+        // 코트 검색은 다음 페이지까지 받아 최대 30곳, 샵 검색은 키워드 2개 × 1페이지(15+15)
+        const wantNext = tab === "courts" && pages < 1 && pagination && pagination.hasNextPage && collected.length < LIVE_MAX;
+        if (wantNext) {
+          pages++;
+          try { pagination.nextPage(); return; } catch (e) { /* 아래 doneOne */ }
+        }
       }
-    } else lab.hidden = true;
-  }
-
-  // 축척
-  const sb = $("#ctMapScale");
-  if (sb) {
-    const mpp = osmMetersPerPx(osm.lat, z);
-    const niceM = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
-    let pick = niceM[0];
-    for (const n of niceM) { if (n / mpp <= 92) pick = n; }
-    sb.innerHTML = '<i style="width:' + (pick / mpp).toFixed(1) + 'px"></i><span>' + (pick >= 1000 ? (pick / 1000) + " km" : pick + " m") + '</span>';
-  }
-  const mc = $("#ctMapCount");
-  if (mc) {
-    const nearOn = state.tab === "shops" ? state.shops.sortNear : state.sortNear;
-    mc.textContent = "핀 " + items.filter((c) => PINS[c.id]).length + "곳" + (nearOn && state.geo ? " · 가까운 순(" + state.geoLabel + ")" : "") + " · 실제 도로 지도(OSM)";
-  }
-  return true;
-}
-function setMapMode(mode) {
-  if (mode !== "osm" || APP_MODE !== "apk") mode = "simple";
-  state.mapMode = mode;
-  const map = $("#ctMap");
-  if (map) map.classList.toggle("osm", mode === "osm");
-  const osmEl = $("#ctOsm");
-  if (osmEl) osmEl.hidden = mode !== "osm";
-  document.querySelectorAll("#ctMapMode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mapmode === mode ? "true" : "false"));
-  if (mode === "osm" && DATA) {
-    if (!osm.init) { if (!osmFocusAroundGeo()) osmFitAll(state.lastItems); osm.init = true; if (state.geo) osm.geoCentered = true; }
-    renderOsm(state.lastItems || []);
-  } else if (DATA) {
-    renderMapSimple(state.lastItems || []);
-  }
-  return state.mapMode;
-}
-function osmRetry() {
-  const box = $("#ctOsmTiles"); if (box) box.innerHTML = "";
-  osm.tileEls = {}; osm.tileZ = null; osm.tilesReq = 0; osm.tilesLoaded = 0; osm.tilesFailed = 0; osmShowError(false);
-  renderOsm(state.lastItems || []);
-}
-function bindOsmDrag() { /* 1.9: 통합 제스처 엔진(bindMapGestures)으로 대체 */ }
-
-// ── 1.9: 지도 손 제스처(간편·실제 지도 공통) ───────────────────────────────
-const DRAG_TAP_PX = 8;
-const gest = { pts: new Map(), mode: null, start: null, moved: false, suppressClick: false };
-
-function gestStart() {
-  const map = $("#ctMap");
-  if (!map) return;
-  const W = map.clientWidth, H = map.clientHeight;
-  if (W < 10 || H < 10) return;
-  const rect = map.getBoundingClientRect();
-  const pts = Array.from(gest.pts.values());
-  const isOsm = state.mapMode === "osm";
-  if (pts.length === 1) {
-    if (state.mapMode !== "osm" && !mapView.initialized) fitAll(state.lastItems);
-    gest.mode = "pan";
-    gest.start = {
-      x: pts[0].x, y: pts[0].y,
-      cx: mapView.cx, cy: mapView.cy, span: mapView.span, spanInit: mapView.initialized,
-      lat: osm.lat, lng: osm.lng, z: osm.z
+      doneOne();
     };
-  } else if (pts.length >= 2) {
-    const a = pts[0], b = pts[1];
-    const mx = (a.x + b.x) / 2 - rect.left, my = (a.y + b.y) / 2 - rect.top;
-    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-    let anchor;
-    if (isOsm) {
-      const wx = mercX(osm.lng, osm.z) - W / 2 + mx, wy = mercY(osm.lat, osm.z) - H / 2 + my;
-      anchor = { lng: invMercX(wx, osm.z), lat: invMercY(wy, osm.z) };
-    } else {
-      if (!mapView.initialized) fitAll(state.lastItems);
-      const vb = viewRect();
-      anchor = { x: vb.left + mx * vb.spanW / W, y: vb.top + my * vb.spanH / H };
-    }
-    gest.mode = "pinch";
-    gest.moved = true;
-    gest.start = { d0: d, z0: osm.z, span0: mapView.span, anchor: anchor };
-  }
-}
-function gestDown(e) {
-  if ((state.tab !== "courts" && state.tab !== "shops") || state.view === "swing") return;
-  if (state.mapMode === "kakao") return;   // 카카오맵은 자체 드래그·핀치·휠을 쓴다
-  if (e.pointerType === "mouse" && e.button !== 0) return;
-  gest.suppressClick = false;
-  const t = e.target;
-  if (t && t.closest && t.closest(".ct-map-ctrl, .ct-osm-err")) return;
-  if (state.mapMode !== "osm" && t && t.closest && t.closest(".ct-osm")) return;
-  gest.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (gest.pts.size > 2) return;
-  gestStart();
-}
-function gestMove(e) {
-  if (!gest.pts.has(e.pointerId) || !gest.start) return;
-  gest.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  const map = $("#ctMap"); if (!map) return;
-  const W = map.clientWidth, H = map.clientHeight;
-  if (W < 10 || H < 10) return;
-  const isOsm = state.mapMode === "osm";
-  const pts = Array.from(gest.pts.values());
-  const st = gest.start;
-  if (gest.mode === "pan" && pts.length === 1) {
-    const dx = pts[0].x - st.x, dy = pts[0].y - st.y;
-    if (!gest.moved && Math.hypot(dx, dy) <= DRAG_TAP_PX) return;
-    gest.moved = true;
-    map.classList.add("dragging");
-    if (isOsm) {
-      osm.lng = invMercX(mercX(st.lng, st.z) - dx, st.z);
-      osm.lat = Math.max(-85, Math.min(85, invMercY(mercY(st.lat, st.z) - dy, st.z)));
-      osm.init = true;
-      scheduleOsmRender();
-    } else {
-      if (!st.spanInit) { fitAll(state.lastItems); }
-      const spanH = st.span * H / Math.max(1, W);
-      mapView.cx = st.cx - dx * st.span / W;
-      mapView.cy = st.cy - dy * spanH / H;
-      mapView.span = st.span;
-      mapView.initialized = true;
-      scheduleSimpleRender();
-    }
-  } else if (gest.mode === "pinch" && pts.length >= 2) {
-    const rect = map.getBoundingClientRect();
-    const a = pts[0], b = pts[1];
-    const mx = (a.x + b.x) / 2 - rect.left, my = (a.y + b.y) / 2 - rect.top;
-    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-    if (isOsm) {
-      const factor = d / st.d0;
-      const z1 = Math.max(OSM_MIN_Z, Math.min(OSM_MAX_Z, Math.round(st.z0 + Math.log(factor) / Math.LN2)));
-      osm.z = z1;
-      osm.lng = invMercX(mercX(st.anchor.lng, z1) - mx + W / 2, z1);
-      osm.lat = Math.max(-85, Math.min(85, invMercY(mercY(st.anchor.lat, z1) - my + H / 2, z1)));
-      osm.init = true;
-      scheduleOsmRender();
-    } else {
-      const newSpan = Math.max(1.5, Math.min(120, st.span0 * st.d0 / d));
-      const newSpanH = newSpan * H / Math.max(1, W);
-      mapView.cx = st.anchor.x + (W / 2 - mx) * newSpan / W;
-      mapView.cy = st.anchor.y + (H / 2 - my) * newSpanH / H;
-      mapView.span = newSpan;
-      mapView.initialized = true;
-      scheduleSimpleRender();
-    }
-  }
-}
-function gestUp(e) {
-  if (!gest.pts.has(e.pointerId)) return;
-  gest.pts.delete(e.pointerId);
-  const map = $("#ctMap");
-  if (gest.pts.size === 0) {
-    if (gest.moved) gest.suppressClick = true;
-    gest.mode = null; gest.start = null; gest.moved = false;
-    if (map) map.classList.remove("dragging");
-  } else {
-    gestStart();
-    if (gest.moved) gest.suppressClick = true;
-  }
-}
-function bindMapGestures() {
-  const map = $("#ctMap");
-  if (!map) return;
-  map.addEventListener("pointerdown", gestDown);
-  window.addEventListener("pointermove", gestMove);
-  window.addEventListener("pointerup", gestUp);
-  window.addEventListener("pointercancel", gestUp);
-  map.addEventListener("click", (e) => {
-    if (gest.suppressClick) { e.stopPropagation(); e.preventDefault(); gest.suppressClick = false; }
-  }, true);
-  map.addEventListener("wheel", (e) => {
-    if (state.tab !== "courts" && state.tab !== "shops") return;
-    if (state.mapMode === "kakao") return;
-    e.preventDefault();
-    const r = map.getBoundingClientRect();
-    const sx = e.clientX - r.left, sy = e.clientY - r.top;
-    const f = e.deltaY < 0 ? 1.5 : 1 / 1.5;
-    if (state.mapMode === "osm") { osmZoomAt(f, sx, sy); scheduleOsmRender(); }
-    else { simpleZoomAt(1 / f, sx, sy); scheduleSimpleRender(); }
-  }, { passive: false });
+    const options = { useMapBounds: true, size: LIVE_PAGE_SIZE };
+    if (sortBy) options.sort = sortBy;
+    try {
+      kk.places.keywordSearch(kw, onResult, options);
+    } catch (e) { doneOne(); }
+  });
 }
 
 // ── 카드·목록 ─────────────────────────────────────────────────────────────
@@ -1556,8 +1358,8 @@ function renderCourtsPanel() {
   const title = $("#ctMapTitle");
   if (title) title.textContent = "코트 지도";
   const legend = $("#ctMapLegend");
-  if (legend) legend.innerHTML = '<span class="ct-leg-item public">🟢 공공</span><span class="ct-leg-item private">🔵 민간</span><span class="ct-leg-item off">⚪ 예약불가</span><span class="ct-leg-item me">🔴 내 위치</span>' +
-    '<span class="ct-map-tip">핀을 누르면 상세·길안내가 열려요 · 손가락으로 드래그해 이동, 두 손가락으로 확대·축소 · 전체로 코트 ' + total + '곳 전체 보기</span>';
+  if (legend) legend.innerHTML = '<span class="ct-leg-item public">🟢 공공(확인)</span><span class="ct-leg-item private">🔵 민간(확인)</span><span class="ct-leg-item off">⚪ 예약불가</span><span class="ct-leg-item live">◆ 카카오 실시간</span><span class="ct-leg-item me">🔵 내 위치</span>' +
+    '<span class="ct-map-tip">연두 테두리 = 확인된 코트, ◆ = 카카오 실시간 검색 · 핀을 누르면 상세·길안내 · 지도를 움직이면 이 지역을 자동 검색 · 전체로 코트 ' + total + '곳 보기</span>';
   renderMap(items);
 }
 
@@ -1581,8 +1383,8 @@ function renderShopsPanel() {
   const title = $("#ctMapTitle");
   if (title) title.textContent = "용품·스트링 샵 지도";
   const legend = $("#ctMapLegend");
-  if (legend) legend.innerHTML = '<span class="ct-leg-item shop">🟠 용품·스트링</span><span class="ct-leg-item me">🔴 내 위치</span>' +
-    '<span class="ct-map-tip">핀을 누르면 상세·길안내가 열려요 · 손가락으로 드래그해 이동, 두 손가락으로 확대·축소 · 전체로 용품·스트링 샵 ' + total + '곳 전체 보기</span>';
+  if (legend) legend.innerHTML = '<span class="ct-leg-item shop">🟠 용품·스트링(확인)</span><span class="ct-leg-item live">◆ 카카오 실시간</span><span class="ct-leg-item me">🔵 내 위치</span>' +
+    '<span class="ct-map-tip">연두 테두리 = 확인된 샵, ◆ = 카카오 실시간 검색 · 핀을 누르면 상세·길안내 · 지도를 움직이면 이 지역을 자동 검색 · 전체로 용품·스트링 샵 ' + total + '곳 보기</span>';
   renderMap(items);
 }
 
@@ -2196,21 +1998,19 @@ function geoMsg(text, strong) {
   el.hidden = false;
   el.innerHTML = strong ? "<b>" + esc(strong) + "</b> " + esc(text) : esc(text);
 }
-function applyGeo(lat, lng, kind, label, presetKey) {
+function applyGeo(lat, lng, kind, label, presetKey, accuracy) {
   state.geo = { lat: lat, lng: lng };
   state.geoKind = kind;
+  state.geoAcc = accuracy != null && isFinite(Number(accuracy)) ? Number(accuracy) : null;
   state.geoLabel = label;
   state.presetKey = presetKey || null;
   state.sortNear = true;
   state.shops.sortNear = true;
-  focusAroundGeo();
-  osm.geoCentered = false;
-  if (state.mapMode === "osm") { if (osmFocusAroundGeo()) osm.geoCentered = true; osm.init = true; }
-  if (state.mapMode === "kakao") kk.pendingFocus = true;
+  if (kk.status === "ready" && kk.map) kk.pendingFocus = true;
   render();
 }
 function clearGeo() {
-  state.geo = null; state.geoKind = null; state.presetKey = null; state.geoLabel = "";
+  state.geo = null; state.geoKind = null; state.geoAcc = null; state.presetKey = null; state.geoLabel = "";
   state.sortNear = false; state.shops.sortNear = false;
   document.querySelectorAll("#courtsView .ct-geo-msg").forEach((m) => { m.hidden = true; });
   render();
@@ -2220,23 +2020,41 @@ function clearCourtQuery() {
   const q = $("#ctQ");
   if (q && q.value) q.value = "";
 }
-function requestGeo() {
+function setGeoBusy(on) {
+  const b = $("#ctMapGeoBtn");
+  if (!b) return;
+  b.classList.toggle("busy", !!on);
+  b.setAttribute("aria-busy", on ? "true" : "false");
+}
+function requestGeo(opts) {
+  const o = opts || {};
   if (!navigator.geolocation) {
-    geoMsg("이 기기에서는 위치를 쓸 수 없습니다. 기준 위치 칩(수원·화성·동탄·용인)을 골라 가까운 순으로 보세요.");
+    showToast(MY_LOC_TOAST);
+    geoMsg("이 기기에서는 위치를 쓸 수 없어요. 기준 위치 칩(수원·화성·동탄·용인)을 골라 주세요.");
     return;
   }
-  geoMsg("위치 권한을 허용하면 내 위치를 지도에 빨간 점으로 표시하고 가까운 순으로 정렬합니다…");
+  setGeoBusy(true);
+  geoMsg("위치 권한을 허용하면 내 위치를 지도에 파란 점으로 표시하고 가까운 순으로 정렬합니다…");
   navigator.geolocation.getCurrentPosition(
     (pos) => {
+      setGeoBusy(false);
       clearCourtQuery();
-      applyGeo(pos.coords.latitude, pos.coords.longitude, "gps", "내 위치", null);
+      applyGeo(pos.coords.latitude, pos.coords.longitude, "gps", "내 위치", null, pos.coords.accuracy);
       geoMsg("현재 위치를 지도에 표시하고 가까운 순으로 정렬했습니다. 다시 누르면 위치를 새로 확인합니다.", "내 위치");
     },
     (err) => {
-      if (err && err.code === 1) geoMsg("위치 권한이 거부되어 내 위치를 표시하지 못했습니다. 위치 권한을 켜거나 위 기준 위치(수원·화성·동탄·용인)나 동네·역 검색을 이용해 주세요.");
-      else geoMsg("위치를 확인하지 못했습니다. 위 기준 위치(수원·화성·동탄·용인)나 동네·역 검색을 이용해 주세요.");
+      setGeoBusy(false);
+      if (err && err.code === 3) {
+        showToast("위치 확인이 늦어지고 있어요 · 잠시 후 다시 눌러 주세요");
+        geoMsg("위치를 확인하지 못했습니다. 위 기준 위치(수원·화성·동탄·용인)나 동네·역 검색을 이용해 주세요.");
+      } else {
+        // 권한 거부·위치 사용 불가 → 조용한 토스트 한 줄
+        showToast(MY_LOC_TOAST);
+        if (err && err.code === 1) geoMsg("위치 권한이 거부되어 내 위치를 표시하지 못했습니다. 위치 권한을 켜거나 위 기준 위치(수원·화성·동탄·용인)나 동네·역 검색을 이용해 주세요.");
+        else geoMsg("위치를 확인하지 못했습니다. 위 기준 위치(수원·화성·동탄·용인)나 동네·역 검색을 이용해 주세요.");
+      }
     },
-    { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    { enableHighAccuracy: o.fromMap !== false, timeout: 8000, maximumAge: 60000 }
   );
 }
 function selectBase(key) {
@@ -2266,13 +2084,15 @@ function switchCtTab(name) {
   const cb = $("#ctCourtsBody"), sb = $("#ctShopsBody");
   if (cb) cb.hidden = name !== "courts";
   if (sb) sb.hidden = name !== "shops";
+  state.liveSelected = null;
   if (isFind && DATA) {
     // 탭마다 지도 핀·목록을 그 탭 전용으로 다시 그린다
-    if (state.mapMode === "osm") { if (DATA) render(); }
-    else render();
+    render();
+    if (kk.status === "ready") scheduleAreaSearch({ force: true, debounce: 300 });
   } else if (name === "coach") {
     renderCoach();
   }
+  renderLiveList();
   if (DATA) { renderRules(); renderFavs(); }
 }
 
@@ -2327,8 +2147,8 @@ function bind() {
           if (g === "sameDay") state.courts.sameDay = !state.courts.sameDay; else state.courts[g] = v;
           render();
         }
-      } else if (t.dataset.mapmode) {
-        setMapMode(t.dataset.mapmode);
+      } else if (t.dataset.liveOpen) {
+        kakaoSelectLive(t.dataset.liveOpen, { scroll: false });
       } else if (t.dataset.quick) {
         setShoppingQuery(t.dataset.quick, true);
       } else if (t.id === "shGo") {
@@ -2417,14 +2237,18 @@ function bind() {
         selectBase(t.dataset.base);
       } else if (t.id === "ctGeoBtn" || t.id === "ctShopGeoBtn") {
         requestGeo();
-      } else if (t.id === "ctOsmToSimple") {
-        setMapMode("simple");
-      } else if (t.id === "ctOsmRetry") {
-        osmRetry();
+      } else if (t.id === "ctMapGeoBtn") {
+        requestGeo({ fromMap: true });
+      } else if (t.id === "ctAreaSearchBtn") {
+        runAreaSearch({ force: true });
+      } else if (t.id === "ctKakaoRetry") {
+        kakaoRetry();
       } else if (t.id === "ctFit") {
-        if (state.mapMode === "kakao") { kk.focusedSig = state.tab + "|" + (state.lastItems || []).map((c) => c.id).join(","); kakaoFitAll(state.lastItems); }
-        else if (state.mapMode === "osm") { osmFitAll(state.lastItems); osm.init = true; osm.geoCentered = true; renderOsm(state.lastItems || []); }
-        else { fitAll(state.lastItems); renderMapSimple(state.lastItems || []); }
+        if (kk.status === "ready") {
+          kk.focusedSig = state.tab + "|" + (state.lastItems || []).map((c) => c.id).join(",");
+          kakaoFitAll(state.lastItems);
+          scheduleAreaSearch({ debounce: 500 });
+        }
       } else if (t.id === "ctDetailClose") {
         closeDetail();
       } else if (t.getAttribute("role") === "tab" && t.id.indexOf("ctTab-") === 0) {
@@ -2432,11 +2256,14 @@ function bind() {
       }
       return;
     }
-    // 카드 본문(버튼·링크·details 가 아닌 곳)을 누르면 상세 시트
+    // 카드 본문(버튼·링크·details 가 아닌 곳)을 누르면 상세 시트 / 실시간 카드는 지도 선택
     const card = tgt.closest ? tgt.closest("#courtsView .ct-card") : null;
     if (card && card.dataset.id) {
       if (tgt.closest("a, details, summary, input, label")) return;
       openDetail(card.dataset.id);
+    } else if (card && card.dataset.liveId) {
+      if (tgt.closest("a, details, summary, input, label")) return;
+      kakaoSelectLive(card.dataset.liveId, { scroll: false });
     }
   });
   document.addEventListener("keydown", (e) => {
@@ -2490,7 +2317,6 @@ function bind() {
   window.addEventListener("resize", () => {
     if (DATA && (state.tab === "courts" || state.tab === "shops")) renderMap(state.lastItems);
   });
-  bindMapGestures();
 }
 
 function showView(name) {
@@ -2504,8 +2330,6 @@ function showView(name) {
 
 async function init() {
   bind();
-  const mm = $("#ctMapMode");
-  if (mm && APP_MODE === "apk") mm.hidden = false;
   try {
     if (APP_MODE === "mini" && window.__COURTS_DATA__) {
       DATA = window.__COURTS_DATA__;
@@ -2517,8 +2341,7 @@ async function init() {
     buildGeo();
     joinPosts = joinLoad();
     state.ready = true;
-    // 웹 PWA: 기본 지도는 OSM 파스텔(폴백) — 코트·예약 탭을 열면 카카오맵 SDK를 먼저 시도한다
-    if (APP_MODE === "apk" && $("#ctOsm")) setMapMode("osm");
+    // 지도는 카카오맵 단독 — 코트·예약 탭을 실제로 열 때 SDK를 읽는다
     render();
     renderCoach();
     if ($("#shResults")) renderShopping();
@@ -2536,8 +2359,8 @@ window.__courtsTest = {
   state: () => ({
     ready: state.ready, view: state.view || "swing", tab: state.tab, total: DATA ? DATA.courts.length : 0,
     filtered: state.lastItems ? state.lastItems.length : 0,
-    geo: state.geo, geoKind: state.geoKind, geoLabel: state.geoLabel, presetKey: state.presetKey, sortNear: state.sortNear,
-    selected: state.selected, span: mapView.span, cx: mapView.cx, cy: mapView.cy, mapInit: mapView.initialized,
+    geo: state.geo, geoKind: state.geoKind, geoAcc: state.geoAcc, geoLabel: state.geoLabel, presetKey: state.presetKey, sortNear: state.sortNear,
+    selected: state.selected, liveSelected: state.liveSelected,
     courts: Object.assign({}, state.courts), shops: Object.assign({}, state.shops),
     coach: Object.assign({}, state.coach),
     join: Object.assign({}, state.join), shopping: Object.assign({}, state.shopping),
@@ -2569,17 +2392,32 @@ window.__courtsTest = {
   showView: (typeof showView === "function" ? showView : null),
   switchCtTab, render, renderMap: () => renderMap(state.lastItems || []),
   renderJoin, renderShopping, renderCoach, setShoppingQuery, joinAddFromForm,
-  openDetail, closeDetail, selectBase, requestGeo, clearGeo, zoomMap, fitAll,
-  setMapMode, osmZoom, osmFitAll, osmRetry, osmZoomAt, simpleZoomAt,
-  mapMode: () => state.mapMode,
+  openDetail, closeDetail, selectBase, requestGeo, clearGeo,
+  kakaoRetry, runAreaSearch, scheduleAreaSearch, kakaoSelectLive,
+  mapMode: () => (kk.status === "ready" ? "kakao" : kk.status),
   kakao: () => ({
-    status: kk.status, error: kk.error, markers: kk.overlays ? kk.overlays.size : 0,
-    hasMap: !!kk.map, selected: state.selected, itemsSig: kk.itemsSig,
+    status: kk.status, error: kk.error, hasMap: !!kk.map,
+    markers: kk.overlays ? kk.overlays.size : 0,
+    liveMarkers: kk.liveOverlays ? kk.liveOverlays.size : 0,
+    selected: state.selected, liveSelected: state.liveSelected,
+    itemsSig: kk.itemsSig, liveSig: kk.liveSig,
     infoShown: !!(kk.info && kk.info.getMap && kk.info.getMap()),
-    banner: (document.getElementById("ctKakaoBanner") || {}).textContent || "",
-    bannerHidden: !!(document.getElementById("ctKakaoBanner") || {}).hidden,
+    infoClass: (document.querySelector("#ctKakao .ct-kk-info") || {}).className || "",
+    errShown: !!(document.getElementById("ctKakaoErr") && !document.getElementById("ctKakaoErr").hidden),
     boxHidden: !!(document.getElementById("ctKakao") || {}).hidden,
-    mapClass: (document.getElementById("ctMap") || {}).className || ""
+    mapClass: (document.getElementById("ctMap") || {}).className || "",
+    meShown: !!(kk.me && kk.me.getMap && kk.me.getMap()),
+    meKind: (kk.meEl && kk.meEl.className) || "",
+    meCircleShown: !!(kk.meCircle && kk.meCircle.getMap && kk.meCircle.getMap()),
+    placesReady: !!kk.places,
+    searching: kk.searching,
+    liveByTab: { courts: (kk.liveByTab.courts || []).length, shops: (kk.liveByTab.shops || []).length }
+  }),
+  live: () => ({
+    tab: state.tab, status: kk.liveStatus[state.tab] || "",
+    items: (kk.liveByTab[state.tab] || []).map((l) => Object.assign({}, l)),
+    searching: kk.searching, lastSearch: Object.assign({}, kk.lastSearch),
+    overlays: kk.liveOverlays ? kk.liveOverlays.size : 0
   }),
   kakaoSelect, kakaoFitAll, activateKakao,
   joinPosts: () => (joinPosts || []).slice(),
@@ -2590,22 +2428,16 @@ window.__courtsTest = {
   shareText,
   buildCourtShareText: (id) => { const c = (DATA.courts || []).find((x) => x.id === id); return c ? buildCourtShareText(c) : null; },
   buildJoinShareText: (id) => { const p = (joinPosts || []).find((x) => x.id === id); return p ? buildJoinShareText(p) : null; },
-  osm: () => ({
-    mode: state.mapMode, z: osm.z, lat: osm.lat, lng: osm.lng, init: osm.init, geoCentered: osm.geoCentered,
-    tileZ: osm.tileZ, tilesReq: osm.tilesReq, tilesLoaded: osm.tilesLoaded, tilesFailed: osm.tilesFailed, errShown: osm.errShown
-  }),
-  gesture: () => ({ mode: gest.mode, points: gest.pts.size, moved: gest.moved, suppressClick: gest.suppressClick }),
   navFallback: () => window.__navFallback || null,
   layouts: () => {
-    const all = document.querySelectorAll("#ctMapPins .ct-pin");
-    let vis = 0; for (const el of all) { if (!el.hidden) vis++; }
-    const oall = document.querySelectorAll("#ctOsmPins .ct-pin");
-    let ovis = 0; for (const el of oall) { if (!el.hidden) ovis++; }
+    const vp = document.querySelectorAll("#ctKakao .ct-pin.kk-pin.verified");
+    const lp = document.querySelectorAll("#ctKakao .ct-pin.kk-pin.live");
+    const me = document.getElementById("ctKakaoMe");
     return {
-      pins: all.length, pinsVisible: vis,
-      osmPins: oall.length, osmPinsVisible: ovis,
-      meVisible: !!(document.getElementById("ctMapMe") && !document.getElementById("ctMapMe").hidden),
-      osmMeVisible: !!(document.getElementById("ctOsmMe") && !document.getElementById("ctOsmMe").hidden),
+      pins: vp.length, pinsVisible: vp.length,
+      livePins: lp.length, livePinsVisible: lp.length,
+      meVisible: !!(me && kk.me && kk.me.getMap && kk.me.getMap()),
+      liveCards: document.querySelectorAll("#ctLiveList .ct-live-card").length,
       sheetOpen: !!(document.getElementById("ctDetail") && !document.getElementById("ctDetail").hidden)
     };
   }

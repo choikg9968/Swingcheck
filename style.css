@@ -732,30 +732,9 @@ body.ct-sheet-open{ overflow:hidden; }
 #courtsView .ct-map-head, .courts-scope .ct-map-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:2px 4px 6px; }
 #courtsView .ct-map-head h2, .courts-scope .ct-map-head h2 { margin:0; font-size:15px; font-weight:700; }
 #courtsView .ct-map-count, .courts-scope .ct-map-count { display:block; margin:0 4px 6px; font-size:12px; color:var(--cq); }
-/* 1.9: 지도 종류 전환(간편 지도 / 실제 도로 지도 OSM) — APK 모드에서만 노출 */
-#courtsView .ct-map-mode, .courts-scope .ct-map-mode { display:inline-flex; align-items:center; gap:2px; padding:3px; border-radius:999px; background:var(--cf); }
-#courtsView .ct-map-mode button, .courts-scope .ct-map-mode button { min-height:32px; margin:0; padding:4px 11px; border:0; border-radius:999px; background:transparent; color:var(--cq); font:inherit; font-size:12px; font-weight:700; line-height:1.2; cursor:pointer; }
-#courtsView .ct-map-mode button[aria-pressed="true"], .courts-scope .ct-map-mode button[aria-pressed="true"] { background:var(--ck); color:var(--con); }
-#courtsView .ct-map-mode button:active, .courts-scope .ct-map-mode button:active { transform:scale(.96); }
 #courtsView .ct-map, .courts-scope .ct-map { position:relative; isolation:isolate; width:100%; height:clamp(320px, 86vw, 420px); border-radius:14px; overflow:hidden; background:#E9EEF2; touch-action:none; -webkit-user-select:none; user-select:none; }
 @media (min-width:760px){ #courtsView .ct-map, .courts-scope .ct-map { height:460px; } }
 @media (prefers-color-scheme: dark){ #courtsView .ct-map, .courts-scope .ct-map { background:#141A20; } }
-#courtsView .ct-map-svg, .courts-scope .ct-map-svg { position:absolute; inset:0; width:100%; height:100%; display:block; }
-#courtsView .ct-map-bg, .courts-scope .ct-map-bg { fill:#EDF2F5; }
-#courtsView .ct-map-grid, .courts-scope .ct-map-grid { stroke:rgba(17,18,20,.07); stroke-width:1; vector-effect:non-scaling-stroke; }
-#courtsView .ct-map-hull, .courts-scope .ct-map-hull { stroke-width:1; vector-effect:non-scaling-stroke; }
-#courtsView .ct-map-hull.ct-hull-suwon, .courts-scope .ct-map-hull.ct-hull-suwon { fill:rgba(27,107,58,.08); stroke:rgba(27,107,58,.28); }
-#courtsView .ct-map-hull.ct-hull-hwaseong, .courts-scope .ct-map-hull.ct-hull-hwaseong { fill:rgba(37,99,235,.07); stroke:rgba(37,99,235,.25); }
-#courtsView .ct-map-hull.ct-hull-yongin, .courts-scope .ct-map-hull.ct-hull-yongin { fill:rgba(180,83,9,.06); stroke:rgba(180,83,9,.25); }
-#courtsView .ct-map-reg, .courts-scope .ct-map-reg { fill:rgba(17,18,20,.30); font-weight:700; letter-spacing:-.02em; pointer-events:none; }
-#courtsView .ct-map-ring, .courts-scope .ct-map-ring { stroke:var(--cblue); stroke-width:1.2; stroke-dasharray:4 4; opacity:.55; vector-effect:non-scaling-stroke; }
-#courtsView .ct-map-ring-label, .courts-scope .ct-map-ring-label { fill:var(--cblue); font-weight:600; opacity:.85; pointer-events:none; }
-@media (prefers-color-scheme: dark){
-  #courtsView .ct-map-bg, .courts-scope .ct-map-bg { fill:#151B21; }
-  #courtsView .ct-map-grid, .courts-scope .ct-map-grid { stroke:rgba(255,255,255,.07); }
-  #courtsView .ct-map-reg, .courts-scope .ct-map-reg { fill:rgba(244,245,247,.32); }
-}
-#courtsView .ct-map-pins, .courts-scope .ct-map-pins { position:absolute; inset:0; }
 #courtsView .ct-pin, .courts-scope .ct-pin { position:absolute; width:26px; height:26px; margin:0; padding:0; border:0; background:transparent; transform:translate(-50%,-50%); display:flex; align-items:center; justify-content:center; cursor:pointer; touch-action:none; }
 #courtsView .ct-pin i, .courts-scope .ct-pin i { display:block; width:12px; height:12px; border-radius:50%; background:var(--pc,#1B6B3A); box-shadow:0 0 0 2px #fff, 0 1px 3px rgba(0,0,0,.35); transition:transform .12s ease-out; }
 #courtsView .ct-pin.public, .courts-scope .ct-pin.public { --pc:#1B6B3A; }
@@ -766,53 +745,20 @@ body.ct-sheet-open{ overflow:hidden; }
 #courtsView .ct-pin.off i, .courts-scope .ct-pin.off i { box-shadow:0 0 0 2px #B3261E, 0 1px 3px rgba(0,0,0,.35); }
 #courtsView .ct-pin.sel i, .courts-scope .ct-pin.sel i { width:17px; height:17px; box-shadow:0 0 0 3px #fff, 0 0 0 5px var(--pc), 0 2px 6px rgba(0,0,0,.4); }
 #courtsView .ct-pin:active i, .courts-scope .ct-pin:active i { transform:scale(.86); }
-#courtsView .ct-map-me, .courts-scope .ct-map-me { position:absolute; z-index:2500; width:26px; height:26px; transform:translate(-50%,-50%); pointer-events:none; }
-/* 1.9: 내 위치 = 선명한 빨강/크림슨(#e11d48) + 흰 테두리 + 빨간 펄스 링 (민간 파랑 #2563EB와 완전히 분리) */
-#courtsView .ct-map-me i, .courts-scope .ct-map-me i { position:absolute; left:50%; top:50%; width:16px; height:16px; margin:-8px 0 0 -8px; border-radius:50%; background:#e11d48; border:2.5px solid #fff; box-shadow:0 0 0 1px rgba(136,19,55,.55), 0 1px 5px rgba(0,0,0,.4); }
-#courtsView .ct-map-me::before, .courts-scope .ct-map-me::before { content:""; position:absolute; left:50%; top:50%; width:16px; height:16px; margin:-8px 0 0 -8px; border-radius:50%; background:rgba(225,29,72,.5); animation:ctPulse 2s ease-out infinite; }
-@keyframes ctPulse{ 0%{ transform:scale(1); opacity:.75 } 70%{ transform:scale(3.2); opacity:0 } 100%{ transform:scale(3.2); opacity:0 } }
-#courtsView .ct-map-melabel, .courts-scope .ct-map-melabel { position:absolute; z-index:2600; transform:translate(-50%, 0); padding:1px 7px; border-radius:999px; background:rgba(255,255,255,.94); color:#BE123C; font-size:11px; font-weight:700; white-space:nowrap; pointer-events:none; box-shadow:0 0 0 1px rgba(225,29,72,.35); }
-@media (prefers-color-scheme: dark){ #courtsView .ct-map-melabel, .courts-scope .ct-map-melabel { background:rgba(16,22,30,.92); color:#FDA4AF; } }
-#courtsView .ct-map-label, .courts-scope .ct-map-label { position:absolute; z-index:2400; transform:translate(-50%, -100%); max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 8px; border-radius:999px; background:var(--ck); color:var(--con); font-size:11.5px; font-weight:700; pointer-events:none; box-shadow:0 2px 8px rgba(0,0,0,.25); }
 #courtsView .ct-map-ctrl, .courts-scope .ct-map-ctrl { position:absolute; right:10px; bottom:10px; z-index:3000; display:flex; flex-direction:column; gap:6px; }
 #courtsView .ct-map-btn, .courts-scope .ct-map-btn { width:44px; height:44px; margin:0; padding:0; border:0; border-radius:12px; background:rgba(255,255,255,.94); color:#111214; font:inherit; font-weight:700; font-size:20px; line-height:1; box-shadow:0 2px 8px rgba(0,0,0,.18); display:flex; align-items:center; justify-content:center; cursor:pointer; }
 #courtsView .ct-map-btn:active, .courts-scope .ct-map-btn:active { transform:scale(.95); }
 #courtsView .ct-map-fit, .courts-scope .ct-map-fit { width:auto; min-width:44px; padding:0 10px; font-size:12.5px; }
-#courtsView .ct-map.dragging, .courts-scope .ct-map.dragging { cursor:grabbing; }
-#courtsView .ct-map.dragging .ct-pin i, .courts-scope .ct-map.dragging .ct-pin i { transition:none; }
 @media (prefers-color-scheme: dark){ #courtsView .ct-map-btn, .courts-scope .ct-map-btn { background:rgba(27,29,34,.94); color:#F4F5F7; } }
-#courtsView .ct-map-scale, .courts-scope .ct-map-scale { position:absolute; left:10px; bottom:10px; z-index:3000; display:flex; align-items:center; gap:6px; pointer-events:none; font-size:11px; color:#111214; background:rgba(255,255,255,.85); padding:2px 7px; border-radius:999px; }
-#courtsView .ct-map-scale i, .courts-scope .ct-map-scale i { display:block; height:2px; background:currentColor; }
-@media (prefers-color-scheme: dark){ #courtsView .ct-map-scale, .courts-scope .ct-map-scale { background:rgba(16,22,30,.85); color:#F4F5F7; } }
-#courtsView .ct-map-north, .courts-scope .ct-map-north { position:absolute; right:14px; top:10px; z-index:3000; font-size:11px; font-weight:800; color:var(--cq); background:rgba(255,255,255,.85); border-radius:999px; padding:2px 8px; pointer-events:none; }
-@media (prefers-color-scheme: dark){ #courtsView .ct-map-north, .courts-scope .ct-map-north { background:rgba(16,22,30,.85); } }
 #courtsView .ct-map-legend, .courts-scope .ct-map-legend { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:10px 4px 4px; font-size:12px; color:var(--cq); }
 #courtsView .ct-map-legend span, .courts-scope .ct-map-legend span { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
-#courtsView .ct-leg-item.me, .courts-scope .ct-leg-item.me { color:#BE123C; font-weight:700; }
+#courtsView .ct-leg-item.me, .courts-scope .ct-leg-item.me { color:#1D4ED8; font-weight:700; }
+#courtsView .ct-leg-item.live, .courts-scope .ct-leg-item.live { color:#0F766E; font-weight:700; }
 #courtsView .ct-leg-item.shop, .courts-scope .ct-leg-item.shop { color:#C2410C; font-weight:700; }
 @media (prefers-color-scheme: dark){ #courtsView .ct-leg-item.shop, .courts-scope .ct-leg-item.shop { color:#FDBA74; } }
-@media (prefers-color-scheme: dark){ #courtsView .ct-leg-item.me, .courts-scope .ct-leg-item.me { color:#FDA4AF; } }
+@media (prefers-color-scheme: dark){ #courtsView .ct-leg-item.me, .courts-scope .ct-leg-item.me { color:#93C5FD; } }
+@media (prefers-color-scheme: dark){ #courtsView .ct-leg-item.live, .courts-scope .ct-leg-item.live { color:#5EEAD4; } }
 #courtsView .ct-map-legend .ct-map-tip, .courts-scope .ct-map-legend .ct-map-tip { width:100%; display:block; font-size:11.5px; color:var(--cfa); white-space:normal; }
-/* 1.9→2.0: 실제 도로 지도(OSM 파스텔/HOT) — 앱 안에 내장한 가벼운 슬리피 맵(외부 라이브러리·CDN 없음). 타일만 https://a.tile.openstreetmap.fr/hot (a/b) */
-#courtsView .ct-map.osm > .ct-map-svg, #courtsView .ct-map.osm > .ct-map-pins, #courtsView .ct-map.osm > .ct-map-me, #courtsView .ct-map.osm > .ct-map-melabel, #courtsView .ct-map.osm > .ct-map-label, .courts-scope .ct-map.osm > .ct-map-svg, .courts-scope .ct-map.osm > .ct-map-pins, .courts-scope .ct-map.osm > .ct-map-me, .courts-scope .ct-map.osm > .ct-map-melabel, .courts-scope .ct-map.osm > .ct-map-label { display:none; }
-#courtsView .ct-osm, .courts-scope .ct-osm { position:absolute; inset:0; z-index:1; overflow:hidden; background:#E9EEF2; touch-action:none; cursor:grab; -webkit-user-select:none; user-select:none; }
-#courtsView .ct-osm.dragging, .courts-scope .ct-osm.dragging { cursor:grabbing; }
-#courtsView .ct-osm-tiles, .courts-scope .ct-osm-tiles { position:absolute; inset:0; }
-#courtsView .ct-osm-tile, .courts-scope .ct-osm-tile { position:absolute; width:256px; height:256px; max-width:none; display:block; pointer-events:none; -webkit-user-drag:none; }
-#courtsView .ct-osm-pins, .courts-scope .ct-osm-pins { position:absolute; inset:0; }
-#courtsView .ct-osm-pins .ct-pin, .courts-scope .ct-osm-pins .ct-pin { z-index:1500; }
-#courtsView .ct-osm .ct-map-me, #courtsView .ct-osm .ct-map-melabel, #courtsView .ct-osm .ct-map-label, .courts-scope .ct-osm .ct-map-me, .courts-scope .ct-osm .ct-map-melabel, .courts-scope .ct-osm .ct-map-label { z-index:2500; }
-#courtsView .ct-osm .ct-map-melabel, .courts-scope .ct-osm .ct-map-melabel { z-index:2600; }
-#courtsView .ct-osm-attr, .courts-scope .ct-osm-attr { position:absolute; left:10px; right:88px; bottom:10px; z-index:2900; padding:2px 7px; border-radius:8px; background:rgba(255,255,255,.88); color:#111214; font-size:10px; line-height:1.35; pointer-events:none; }
-#courtsView .ct-map.osm .ct-map-scale, .courts-scope .ct-map.osm .ct-map-scale { bottom:36px; }
-@media (prefers-color-scheme: dark){ #courtsView .ct-osm-attr, .courts-scope .ct-osm-attr { background:rgba(16,22,30,.88); color:#F4F5F7; } }
-#courtsView .ct-osm-err, .courts-scope .ct-osm-err { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2950; width:min(86%, 320px); padding:14px 14px 12px; border-radius:16px; background:rgba(255,255,255,.97); color:#111214; text-align:center; box-shadow:0 6px 24px rgba(0,0,0,.25); }
-#courtsView .ct-osm-err p, .courts-scope .ct-osm-err p { margin:0 0 10px; font-size:12.5px; line-height:1.5; }
-#courtsView .ct-osm-err b, .courts-scope .ct-osm-err b { display:block; font-size:13.5px; margin-bottom:3px; }
-#courtsView .ct-osm-err-btns, .courts-scope .ct-osm-err-btns { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; }
-#courtsView .ct-osm-err button, .courts-scope .ct-osm-err button { min-height:40px; padding:0 12px; border:0; border-radius:10px; background:var(--cf); color:var(--ct); font:inherit; font-size:12.5px; font-weight:700; cursor:pointer; }
-#courtsView .ct-osm-err button.primary, .courts-scope .ct-osm-err button.primary { background:#1B6B3A; color:#fff; }
-@media (prefers-color-scheme: dark){ #courtsView .ct-osm-err, .courts-scope .ct-osm-err { background:rgba(24,27,32,.97); color:#F4F5F7; } }
 #courtsView .ct-card, .courts-scope .ct-card { cursor:pointer; }
 #courtsView .ct-title-btn, .courts-scope .ct-title-btn { display:block; width:100%; margin:0; padding:0; border:0; background:none; text-align:left; font:inherit; font-weight:inherit; letter-spacing:inherit; line-height:inherit; color:inherit; cursor:pointer; }
 #courtsView .ct-badge.dist, .courts-scope .ct-badge.dist { background:var(--cblue-bg); color:var(--cblue); font-weight:700; }
@@ -1583,30 +1529,88 @@ body.s3d-open{ overflow: hidden; }
 @media (prefers-color-scheme: dark){ .metrics td.delta.edge{ color:#fbbf24; } }
 
 /* ════════════════════════════════════════════════════════════════════════
-   웹 PWA (GitHub Pages) — 카카오맵 지도 · 폴백 배너 · 안 맞아요 제보 버튼
+   웹 PWA (GitHub Pages) — 카카오맵 단독 지도 · 전국 실시간 검색 · 파란 내 위치 · 안 맞아요 제보 버튼
    ════════════════════════════════════════════════════════════════════════ */
-.ct-kk-banner{ margin:0 4px 6px; padding:6px 10px; border-radius:10px; background:#FFF6E5; color:#8A5A00; font-size:11.5px; font-weight:700; line-height:1.35; }
-@media (prefers-color-scheme: dark){ .ct-kk-banner{ background:rgba(251,191,36,.14); color:#FCD34D; } }
-
 #courtsView .ct-kakao, .courts-scope .ct-kakao{ position:absolute; inset:0; z-index:1; background:#E9EEF2; }
 @media (prefers-color-scheme: dark){ #courtsView .ct-kakao, .courts-scope .ct-kakao{ background:#141A20; } }
-/* 카카오맵 활성: 기존 SVG/OSM/핀 레이어는 숨기고 '전체' 버튼만 남긴다 */
-#courtsView .ct-map.kakao-on > *:not(.ct-kakao):not(.ct-map-ctrl), .courts-scope .ct-map.kakao-on > *:not(.ct-kakao):not(.ct-map-ctrl){ display:none !important; }
-#courtsView .ct-map.kakao-on .ct-map-ctrl, .courts-scope .ct-map.kakao-on .ct-map-ctrl{ z-index:3000; }
-/* 카카오 CustomOverlay 용 핀 (기존 .ct-pin 색·선택 스타일 그대로, 위치 지정만 맡김) */
+
+/* SDK 로드 실패(오프라인)일 때만 보이는 최소 안내 */
+#courtsView .ct-kk-err, .courts-scope .ct-kk-err{ position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2900; width:min(86%, 320px); padding:16px 14px 14px; border-radius:16px; background:rgba(255,255,255,.97); color:#111214; text-align:center; box-shadow:0 6px 24px rgba(0,0,0,.25); }
+#courtsView .ct-kk-err p, .courts-scope .ct-kk-err p{ margin:0 0 10px; font-size:12.5px; line-height:1.5; }
+#courtsView .ct-kk-err b, .courts-scope .ct-kk-err b{ display:block; font-size:13.5px; margin-bottom:3px; }
+#courtsView .ct-kk-err button, .courts-scope .ct-kk-err button{ min-height:40px; padding:0 14px; border:0; border-radius:10px; background:#1B6B3A; color:#fff; font:inherit; font-size:12.5px; font-weight:800; cursor:pointer; }
+@media (prefers-color-scheme: dark){ #courtsView .ct-kk-err, .courts-scope .ct-kk-err{ background:rgba(24,27,32,.97); color:#F4F5F7; } }
+
+/* 지도 위 도구: 이 지역 검색(좌상단) · 내 위치(GPS) + 전체(우하단) */
+#courtsView .ct-map-tools, .courts-scope .ct-map-tools{ position:absolute; inset:0; z-index:3000; pointer-events:none; }
+#courtsView .ct-map-tools > *, .courts-scope .ct-map-tools > *{ pointer-events:auto; }
+#courtsView .ct-area-btn, .courts-scope .ct-area-btn{ position:absolute; left:10px; top:10px; min-height:38px; padding:0 13px; border:0; border-radius:999px; background:rgba(255,255,255,.96); color:#111214; font:inherit; font-size:12.5px; font-weight:800; box-shadow:0 2px 10px rgba(0,0,0,.2); cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
+#courtsView .ct-area-btn:active, .courts-scope .ct-area-btn:active{ transform:scale(.96); }
+#courtsView .ct-area-btn.busy, .courts-scope .ct-area-btn.busy{ opacity:.72; }
+#courtsView .ct-gps-btn, .courts-scope .ct-gps-btn{ min-height:44px; margin:0; padding:0 13px; border:0; border-radius:14px; background:#2563EB; color:#fff; font:inherit; font-size:12.5px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; gap:5px; box-shadow:0 2px 10px rgba(37,99,235,.45), 0 0 0 2px rgba(255,255,255,.9); cursor:pointer; }
+#courtsView .ct-gps-btn:active, .courts-scope .ct-gps-btn:active{ transform:scale(.95); }
+#courtsView .ct-gps-btn .ct-gps-ico, .courts-scope .ct-gps-btn .ct-gps-ico{ font-size:16px; line-height:1; }
+#courtsView .ct-gps-btn.busy, .courts-scope .ct-gps-btn.busy{ opacity:.75; }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-area-btn, .courts-scope .ct-area-btn{ background:rgba(27,29,34,.96); color:#F4F5F7; }
+}
+
+/* 카카오 CustomOverlay 용 핀 (기존 .ct-pin 색·선택 스타일 위에 변형만 얹음) */
 #courtsView .ct-pin.kk-pin, .courts-scope .ct-pin.kk-pin{ position:relative; transform:none; left:auto; top:auto; display:flex; }
 #courtsView .ct-pin.kk-pin.sel, .courts-scope .ct-pin.kk-pin.sel{ z-index:5; }
-#courtsView .ct-kk-me, .courts-scope .ct-kk-me{ position:relative; transform:none; left:auto; top:auto; width:26px; height:26px; }
+/* 확인된 코트·샵 = 연두 테두리(verified) */
+#courtsView .ct-pin.kk-pin.verified i, .courts-scope .ct-pin.kk-pin.verified i{ width:13px; height:13px; box-shadow:0 0 0 2px #fff, 0 0 0 4px #A3E635, 0 1px 4px rgba(0,0,0,.35); }
+#courtsView .ct-pin.kk-pin.verified.sel i, .courts-scope .ct-pin.kk-pin.verified.sel i{ width:17px; height:17px; box-shadow:0 0 0 3px #fff, 0 0 0 5px #A3E635, 0 2px 6px rgba(0,0,0,.4); }
+/* 카카오 실시간 = 틸(코트)·주황(샵) 네모 pill */
+#courtsView .ct-pin.kk-pin.live i, .courts-scope .ct-pin.kk-pin.live i{ width:13px; height:13px; border-radius:4px; background:#0D9488; box-shadow:0 0 0 2px #fff, 0 2px 6px rgba(0,0,0,.35); }
+#courtsView .ct-pin.kk-pin.live.live-shop i, .courts-scope .ct-pin.kk-pin.live.live-shop i{ background:#F97316; }
+#courtsView .ct-pin.kk-pin.live.sel i, .courts-scope .ct-pin.kk-pin.live.sel i{ width:16px; height:16px; box-shadow:0 0 0 3px #fff, 0 0 0 5px #0D9488, 0 2px 6px rgba(0,0,0,.4); }
+#courtsView .ct-pin.kk-pin.live.live-shop.sel i, .courts-scope .ct-pin.kk-pin.live.live-shop.sel i{ box-shadow:0 0 0 3px #fff, 0 0 0 5px #F97316, 0 2px 6px rgba(0,0,0,.4); }
+
+/* 내 위치: 흰 링 + 파란 점 + 두 겹 펄스 헤일로 (zIndex 최상위 CustomOverlay) */
+#courtsView .ct-kk-me, .courts-scope .ct-kk-me{ position:relative; width:44px; height:44px; pointer-events:none; }
+#courtsView .ct-kk-me .ct-kk-me-dot, .courts-scope .ct-kk-me .ct-kk-me-dot{ position:absolute; left:50%; top:50%; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; background:#2563EB; border:3px solid #fff; box-sizing:border-box; box-shadow:0 0 0 1px rgba(37,99,235,.55), 0 0 14px 3px rgba(59,130,246,.85), 0 2px 6px rgba(0,0,0,.35); z-index:2; }
+#courtsView .ct-kk-me .ct-kk-me-halo, .courts-scope .ct-kk-me .ct-kk-me-halo{ position:absolute; left:50%; top:50%; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; background:rgba(59,130,246,.55); animation:myLocPulse 2.1s ease-out infinite; z-index:1; }
+#courtsView .ct-kk-me .ct-kk-me-halo.h2, .courts-scope .ct-kk-me .ct-kk-me-halo.h2{ animation-delay:1.05s; }
+@keyframes myLocPulse{ 0%{ transform:scale(1); opacity:.85 } 70%{ transform:scale(4.2); opacity:0 } 100%{ transform:scale(4.2); opacity:0 } }
+#courtsView .ct-kk-me .ct-kk-me-tag, .courts-scope .ct-kk-me .ct-kk-me-tag{ position:absolute; left:50%; top:calc(50% + 13px); transform:translateX(-50%); padding:2px 8px; border-radius:999px; background:#1D4ED8; color:#fff; font-size:11px; font-weight:800; white-space:nowrap; box-shadow:0 2px 8px rgba(29,78,216,.4); }
+/* 기준 위치(수원·동탄·용인 등)는 같은 자리에 중립 회색 점 */
+#courtsView .ct-kk-me.ref .ct-kk-me-halo, .courts-scope .ct-kk-me.ref .ct-kk-me-halo{ display:none; }
+#courtsView .ct-kk-me.ref .ct-kk-me-dot, .courts-scope .ct-kk-me.ref .ct-kk-me-dot{ background:#64748B; box-shadow:0 0 0 1px rgba(51,65,85,.5), 0 1px 4px rgba(0,0,0,.3); }
+#courtsView .ct-kk-me.ref .ct-kk-me-tag, .courts-scope .ct-kk-me.ref .ct-kk-me-tag{ background:rgba(255,255,255,.95); color:#334155; box-shadow:0 0 0 1px rgba(51,65,85,.25); }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-kk-me.ref .ct-kk-me-tag, .courts-scope .ct-kk-me.ref .ct-kk-me-tag{ background:rgba(16,22,30,.92); color:#CBD5E1; }
+}
+
+/* 카카오 실시간 검색 결과 목록 */
+#courtsView .ct-live-body, .courts-scope .ct-live-body{ margin-top:14px; }
+#courtsView .ct-live-head, .courts-scope .ct-live-head{ display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:0 4px 8px; }
+#courtsView .ct-live-head h3, .courts-scope .ct-live-head h3{ margin:0; font-size:14.5px; font-weight:800; }
+#courtsView .ct-live-status, .courts-scope .ct-live-status{ font-size:11.5px; color:var(--cq); text-align:right; }
+#courtsView .ct-badge.live, .courts-scope .ct-badge.live{ background:#CCFBF1; color:#0F766E; font-weight:800; }
+@media (prefers-color-scheme: dark){ #courtsView .ct-badge.live, .courts-scope .ct-badge.live{ background:rgba(13,148,136,.22); color:#5EEAD4; } }
+#courtsView .ct-live-card, .courts-scope .ct-live-card{ border-left:3px solid #0D9488; }
+#courtsView .ct-live-card .ct-actions, .courts-scope .ct-live-card .ct-actions{ display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
+#courtsView .ct-live-card .ct-actions .ct-btn, .courts-scope .ct-live-card .ct-actions .ct-btn{ min-width:0; width:100%; padding:0 2px; font-size:12px; white-space:nowrap; }
+
 .ct-kk-info{ display:flex; flex-direction:column; gap:4px; min-width:168px; max-width:230px; margin-bottom:14px; padding:9px 11px; border-radius:14px; background:rgba(255,255,255,.98); color:#111214; box-shadow:0 6px 22px rgba(0,0,0,.28); font-size:12px; line-height:1.35; }
 .ct-kk-info b{ font-size:13px; font-weight:800; letter-spacing:-.01em; }
 .ct-kk-info .ct-kk-sub{ font-size:11px; color:#6B7078; }
 .ct-kk-info .ct-kk-actions{ display:flex; gap:6px; margin-top:3px; flex-wrap:wrap; }
-.ct-kk-info a.ct-kk-nav, .ct-kk-info button.ct-kk-detail{ display:inline-flex; align-items:center; justify-content:center; min-height:32px; padding:4px 10px; border-radius:999px; font:inherit; font-size:11.5px; font-weight:800; text-decoration:none; cursor:pointer; }
+.ct-kk-info a.ct-kk-nav, .ct-kk-info button.ct-kk-detail, .ct-kk-info a.ct-kk-tel, .ct-kk-info a.ct-kk-place{ display:inline-flex; align-items:center; justify-content:center; min-height:32px; padding:4px 10px; border-radius:999px; font:inherit; font-size:11.5px; font-weight:800; text-decoration:none; cursor:pointer; }
 .ct-kk-info a.ct-kk-nav{ background:#FEE500; color:#191600; border:0; }
 .ct-kk-info button.ct-kk-detail{ background:#1B6B3A; color:#fff; border:0; }
+.ct-kk-info a.ct-kk-tel{ background:#E0F2FE; color:#075985; }
+.ct-kk-info a.ct-kk-place{ background:#F1F5F9; color:#1E293B; }
+.ct-kk-info .ct-kk-live-badge{ align-self:flex-start; padding:1px 7px; border-radius:999px; background:#CCFBF1; color:#0F766E; font-size:10px; font-weight:800; }
+.ct-kk-info .ct-kk-honest{ font-size:10.5px; color:#92400E; font-weight:700; }
 @media (prefers-color-scheme: dark){
   .ct-kk-info{ background:rgba(24,27,32,.97); color:#F4F5F7; }
   .ct-kk-info .ct-kk-sub{ color:#B6BAC4; }
+  .ct-kk-info .ct-kk-live-badge{ background:rgba(13,148,136,.25); color:#5EEAD4; }
+  .ct-kk-info .ct-kk-honest{ color:#FCD34D; }
+  .ct-kk-info a.ct-kk-tel{ background:rgba(14,116,144,.35); color:#BAE6FD; }
+  .ct-kk-info a.ct-kk-place{ background:rgba(51,65,85,.55); color:#E2E8F0; }
 }
 
 /* 안 맞아요 · 제보 버튼 (표준 vs 내 스윙 카드 머리) */
