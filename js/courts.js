@@ -681,8 +681,12 @@ function kakaoFocusGeo(opts) {
   else level = near < 1.5 ? 4 : (near < 6 ? 6 : 8);
   const pos = new kakao.maps.LatLng(state.geo.lat, state.geo.lng);
   if (o.smooth) {
+    // 실측 SDK(4.6.4): panTo(애니메이션) 직후 setLevel(animate:true)을 부르면 setLevel 내부 lc()가
+    // 진행 중인 pan 애니메이션을 덮어써 중심이 옛 자리에 남고 지도 상태가 어그러져
+    // 내 위치 마커·안내가 DOM에서 빠진다(실측: center 미이동, pd=false).
+    // 레벨을 먼저 즉시 바꾸고 panTo 애니메이션만 따로 돌린다(실측 정상).
+    kk.map.setLevel(level, { animate: false });
     if (typeof kk.map.panTo === "function") kk.map.panTo(pos); else kk.map.setCenter(pos);
-    kk.map.setLevel(level, { animate: true });
   } else {
     kk.map.setCenter(pos);
     kk.map.setLevel(level, { animate: false });
