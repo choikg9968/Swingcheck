@@ -584,41 +584,53 @@
         <video id="mtFocusVideo" playsinline muted preload="auto"></video>
         <div class="mt-focus-pin" id="mtFocusPin" hidden><i></i><span>발 위치</span></div>
         <span class="mt-focus-tag" id="mtFocusVideoTag">–</span>
-        <span class="mt-focus-honest">가까운 선수 1명 · 발 움직임 해설 (공 추적 미포함)</span>
+        <span class="mt-focus-honest">가까운 선수 1명 · 공 추적 미포함</span>
       </div>
-      <!-- 2.7: 영상 바로 아래 — 가로 스크롤 원탭 상황 칩 8종 + 득점/실점 토글 -->
-      <div class="mt-focus-tac" id="mtTacFocus"></div>
+      <!-- 3.12: 영상 바로 아래 1줄 핵심 안내 — 이 경기에서 먼저 볼 것 -->
+      <div class="mt-focus-key" id="mtFocusKey" role="note" aria-label="먼저 볼 핵심">
+        <b>먼저 볼 핵심</b><span id="mtFocusKeyText">–</span><span class="mt-focus-key-hint" id="mtFocusKeyHint">아래 번호로 보기</span>
+      </div>
       <div class="mt-focus-timeline-row">
-        <canvas id="mtFocusTimeline" class="mt-timeline" width="640" height="72" aria-label="집중 보기 움직임 태그 타임라인"></canvas>
         <div class="mt-focus-ctl">
           <button type="button" class="mt-btn play" id="mtFocusPlay" aria-label="재생" aria-pressed="false">▶</button>
           <input type="range" id="mtFocusScrub" min="0" max="1000" step="1" value="0" aria-label="집중 보기 재생 위치">
           <span class="mt-time" id="mtFocusTime">0.00 / 0.00초</span>
         </div>
+        <!-- 3.12: 재생바 바로 아래 — 번호 붙은 장면 이동 버튼(1. 백페달, 2. 사이드, …) -->
+        <div class="mt-focus-scenes" id="mtFocusScenes" role="group" aria-label="장면 순서대로 보기"></div>
       </div>
       <div class="mt-focus-body">
         <div class="mt-focus-scroll" id="mtFocusScroll">
-          <!-- 2.8: 자동 해설 — 버튼 없이 바로 펼쳐져 보임 · 항목 탭 → 해당 시각으로 영상 즉시 이동 + 하이라이트 -->
-          <section class="mt-auto" id="mtAuto" aria-label="자동 해설">
-            <button type="button" class="mt-auto-head-btn" id="mtAutoHead" aria-expanded="true" aria-controls="mtAutoBody">
-              <span class="mt-auto-title">🎙 자동 해설</span>
-              <span class="mt-auto-sub" id="mtAutoSub"></span>
-              <span class="mt-auto-arrow" aria-hidden="true">▾</span>
-            </button>
-            <div class="mt-auto-body" id="mtAutoBody">
-              <div class="mt-auto-headline" id="mtAutoHeadline"></div>
-              <div class="mt-auto-list" id="mtAutoList"></div>
-              <div class="mt-auto-concl" id="mtAutoConcl"></div>
-              <div class="mt-auto-drill" id="mtAutoDrill"></div>
-            </div>
-          </section>
+          <!-- 3.12: 장면별 코칭 카드 — 제목 · 한 줄 이유 · 접히는 '연습 드릴 보기' -->
           <div class="mt-focus-desc" id="mtFocusDesc">
             <div class="mt-focus-desc-head"><span class="pill mt-focus-nowtag" id="mtFocusCardTag">–</span><span class="tiny" id="mtFocusWhen"></span></div>
             <div class="mt-focus-desc-title" id="mtFocusTitle">–</div>
             <div class="mt-focus-desc-line" id="mtFocusLine">–</div>
             <div class="mt-focus-desc-basis" id="mtFocusBasis"></div>
+            <details class="mt-focus-drill" id="mtFocusDrill">
+              <summary>🎯 연습 드릴 보기</summary>
+              <p id="mtFocusDrillText"></p>
+            </details>
             <div class="mt-focus-desc-summary" id="mtFocusSummary"></div>
           </div>
+          <!-- 2.7 → 3.12: 상황별 코칭 — 접어 둔 패널(칩 8종 + 득점/실점 토글은 그대로 유지) -->
+          <details class="mt-focus-fold" id="mtTacFocusFold">
+            <summary><b>🎯 상황별 코칭</b><span>상황 버튼을 누르면 내 발 데이터 + 전술 정석 코칭</span></summary>
+            <div class="mt-focus-tac" id="mtTacFocus"></div>
+          </details>
+          <!-- 2.8 → 3.12: 자동 해설 — 접어 둔 패널(연습 드릴은 장면 카드의 '연습 드릴 보기'로 옮김) -->
+          <section class="mt-auto" id="mtAuto" aria-label="자동 해설">
+            <button type="button" class="mt-auto-head-btn" id="mtAutoHead" aria-expanded="false" aria-controls="mtAutoBody">
+              <span class="mt-auto-title">🎙 자동 해설</span>
+              <span class="mt-auto-sub" id="mtAutoSub"></span>
+              <span class="mt-auto-arrow" aria-hidden="true">▾</span>
+            </button>
+            <div class="mt-auto-body" id="mtAutoBody" hidden>
+              <div class="mt-auto-headline" id="mtAutoHeadline"></div>
+              <div class="mt-auto-list" id="mtAutoList"></div>
+              <div class="mt-auto-concl" id="mtAutoConcl"></div>
+            </div>
+          </section>
         </div>
         <!-- 2.7: 상황 칩을 탭하면 이 자리(설명 카드 영역)에 실측 연동 코칭 카드가 바로 표시된다 -->
         <div class="mt-focus-taccard" id="mtTacFocusCard" hidden></div>
@@ -764,6 +776,7 @@
           <!-- SDK 로드 실패(오프라인·차단)일 때만 보이는 최소 안내 -->
           <div class="ct-kk-err" id="ctKakaoErr" role="alert" hidden>
             <p><b>카카오맵을 불러오지 못했어요</b>인터넷 연결을 확인한 뒤 다시 시도해 주세요.</p>
+            <code class="ct-kk-reason" id="ctKakaoReason" hidden></code>
             <button type="button" class="primary" id="ctKakaoRetry">다시 시도</button>
           </div>
           <div class="ct-map-tools">

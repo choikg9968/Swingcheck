@@ -529,6 +529,10 @@ function kkShowError(show) {
   if (el) el.hidden = !show;
   const box = $("#ctKakao");
   if (box) box.hidden = !!show;
+  if (!show) {
+    const rs = $("#ctKakaoReason");
+    if (rs) { rs.textContent = ""; rs.hidden = true; }
+  }
 }
 
 function ensureKakao() {
@@ -631,6 +635,13 @@ function kakaoFail(err) {
   clearTimeout(kk.searchTimer);
   setAreaSearchBusy(false);
   kkShowError(true);
+  // SDK는 정상 로드됐는데 초기화·호출에서 예외가 난 경우까지 "인터넷 연결"로 뭉뚱그리지 않는다 —
+  // #ctKakaoErr 안 작은 줄에 실제 예외 메시지(오류 코드)를 그대로 보여 준다.
+  const reasonEl = $("#ctKakaoReason");
+  if (reasonEl) {
+    reasonEl.textContent = kk.error ? ("오류: " + kk.error) : "";
+    reasonEl.hidden = !kk.error;
+  }
   renderLiveList();
   renderMapCount();
 }
@@ -656,7 +667,9 @@ function kakaoFitAll(items) {
     if (!ll) return;
     b.extend(new kakao.maps.LatLng(ll.lat, ll.lng)); n++;
   });
-  if (n) kk.map.fitBounds(b);
+  // 실측 Kakao Maps JS SDK v2(4.6.4)의 Map에는 fitBounds 가 없고 setBounds(LatLngBounds) 다.
+  // (fitBounds 는 TypeError: kk.map.fitBounds is not a function → initKakaoMap 전체가 kakaoFail 로 떨어졌음)
+  if (n) kk.map.setBounds(b);
 }
 
 function kakaoFocusGeo(opts) {
@@ -1128,7 +1141,8 @@ function runAreaSearch(opts) {
   keywords.forEach((kw) => {
     let pages = 0;
     const onResult = (data, status, pagination) => {
-      if (status === "ERROR") hadError = true;
+      // 실측 services.js(1.1.5): 실패는 onResult("ERROR", null, null) 로 온다(첫 인자가 "ERROR").
+      if (data === "ERROR" || status === "ERROR") hadError = true;
       if (status === "OK" && Array.isArray(data)) {
         data.forEach((p) => collected.push(p));
         // 코트 검색은 다음 페이지까지 받아 최대 30곳, 샵 검색은 키워드 2개 × 1페이지(15+15)
@@ -1141,6 +1155,10 @@ function runAreaSearch(opts) {
       doneOne();
     };
     const options = { useMapBounds: true, size: LIVE_PAGE_SIZE };
+    // 실측 Kakao Local API: sort=distance 는 x,y(기준 좌표)가 없으면 400 "Required Parameter (x, y)".
+    // 지도 중심을 기준 좌표(location)로 함께 넘겨 현재 화면 bounds 안에서 가까운 순으로 받는다.
+    const ctr = kk.map.getCenter();
+    if (ctr && typeof ctr.getLat === "function" && typeof ctr.getLng === "function") options.location = ctr;
     if (sortBy) options.sort = sortBy;
     try {
       kk.places.keywordSearch(kw, onResult, options);

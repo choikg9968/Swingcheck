@@ -49,7 +49,7 @@ const S = {
   // 2.7: 상황별 코칭 상태 — 선택한 상황, 득점/실점, 카드 열림, 순간 메모, 출처 펼침, 가이드 시트
   tac: { sel: null, verdict: "win", cardOpen: false, memos: [], srcOpen: false, guideOpen: false },
   // 2.8: 자동 해설 상태 — 분석 결과에서 만든 해설 스토리(S.commentary), 펼침(기본 열림), 현재 장면 인덱스
-  commentary: null, auto: { open: true, sel: -1 }
+  commentary: null, auto: { open: true, sel: -1 }, focusSceneSel: -1
 };
 const FRONT_PAD = 3.0;   // 2.8: 1단계 스캔 후보 앞쪽 여유(초) — 서브 준비 구간 포함
 // 2.8: 상단 한 줄 정체성 — 가까운 선수 1명 · 발 움직임 N장면 해설 (공 추적 미포함)
@@ -1364,6 +1364,77 @@ function nearestOk(t) {
   }
   return bd <= 1.2 ? best : null;
 }
+// ── 3.12: 집중 보기 단순화 — 1줄 핵심 안내 · 번호 장면 버튼 · 장면별 코칭 카드 ──────
+//  · 영상 바로 아래: "먼저 볼 핵심 · 백페달(2.9초) → 사이드 → … — 아래 번호를 눌러 보세요"
+//  · 재생바 바로 아래: 1. 백페달 / 2. 사이드 / 3. … 번호 버튼(현재 장면 하이라이트, 탭하면 그 장면으로 이동)
+//  · 복잡한 타임라인 캠버스 · 중복 연습 드릴은 장면 카드 하나(제목 · 한 줄 이유 · 접히는 '연습 드릴 보기')로 합쳤다.
+function focusSegIndexAt(t) {
+  const r = S.result; if (!r) return -1;
+  const segs = (r.tags && r.tags.segments) || [];
+  for (let i = 0; i < segs.length; i++) {
+    if (t >= segs[i].t0 - 1e-6 && t <= segs[i].t1 + 1e-6) return i;
+  }
+  return -1;
+}
+function renderFocusScenes() {
+  const box = $("mtFocusScenes"), r = S.result;
+  if (!box || !r) return;
+  const segs = (r.tags && r.tags.segments) || [];
+  const t0 = r.t0;
+  if (!segs.length) {
+    box.innerHTML = '<span class="mt-focus-scenes-empty">뚜렷한 이동 장면이 없어요 — 재생바로 영상을 넘겨 보세요.</span>';
+    return;
+  }
+  const memos = (S.tac && S.tac.memos) || [];
+  box.innerHTML = segs.map((s, i) => {
+    const start = Math.max(0, s.t0 - t0);
+    const hasMemo = memos.some(mm => {
+      const mt = r.t0 + (Number(mm.t) || 0);
+      return mt >= s.t0 - 1e-6 && mt <= s.t1 + 1e-6;
+    });
+    return '<button type="button" class="mt-focus-scene" data-i="' + i + '" style="--tc:' + esc(s.color) + '" aria-pressed="false">' +
+      '<b>' + (i + 1) + '.</b> ' + esc(s.short || s.label || ("장면 " + (i + 1))) +
+      (hasMemo ? ' <i class="mt-scene-memo" aria-label="메모 저장됨">📌</i>' : '') +
+      ' <span>' + start.toFixed(1) + '초</span></button>';
+  }).join("");
+}
+function syncFocusScenes() {
+  const box = $("mtFocusScenes");
+  if (!box) return;
+  const idx = focusSegIndexAt(S.curT);
+  const changed = S.focusSceneSel !== idx;
+  if (changed) {
+    S.focusSceneSel = idx;
+    box.querySelectorAll(".mt-focus-scene").forEach((b) => {
+      const on = parseInt(b.getAttribute("data-i"), 10) === idx;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    if (idx >= 0) {
+      const cur = box.querySelector('.mt-focus-scene[data-i="' + idx + '"]');
+      if (cur && typeof cur.scrollIntoView === "function") { try { cur.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) { /* ignore */ } }
+    }
+  }
+}
+function updateFocusKey() {
+  const el = $("mtFocusKeyText"), hint = $("mtFocusKeyHint"), r = S.result;
+  if (!el || !r) return;
+  const segs = (r.tags && r.tags.segments) || [];
+  let txt = "";
+  if (segs.length) {
+    const names = segs.slice(0, 4).map((s, i) => {
+      const nm = s.short || s.label || ("장면 " + (i + 1));
+      return i === 0 ? (nm + "(" + Math.max(0, s.t0 - r.t0).toFixed(1) + "초)") : nm;
+    });
+    txt = names.join(" → ") + (segs.length > 4 ? " → …" : "");
+  } else {
+    const c = S.commentary;
+    txt = c && c.conclusion ? c.conclusion.title : "이 구간의 발 움직임을 재생바로 확인해 보세요";
+  }
+  el.textContent = txt;
+  el.title = txt;
+  if (hint) hint.hidden = !segs.length;
+}
 function speedAt(t) {
   const pts = (S.track && S.track.points) ? S.track.points : [];
   let a = null, b = null;
@@ -1455,6 +1526,7 @@ function syncFocusNow() {
   } else { pin.hidden = true; }
   const fc = $("mtFocusTimeline");
   if (fc) drawTimelineOn(fc);
+  syncFocusScenes();
 }
 // 타임라인 캔버스를 스크러버로 사용(결과 화면 · 집중 보기 공용)
 function bindTimelineScrub(cv) {
@@ -1495,7 +1567,7 @@ function openFocus(startT) {
   $("mtFocusSub").textContent = idLine + " · 구간 " + r.t0.toFixed(1) + "~" + r.t1.toFixed(1) + "초 (" + dur.toFixed(1) + "초) · " +
     (r.calibrated ? "실제 거리 m · " + (r.mode === "singles" ? "단식" : "복식") : "화면 상대 %") + " · " + modelLabel(r.model);
   const honest = document.querySelector("#mtFocus .mt-focus-honest");
-  if (honest) honest.textContent = idLine;
+  if (honest) honest.textContent = "가까운 선수 1명 · 공 추적 미포함";
   const mm = r.metrics;
   const lowTxt = (mm.okRatio < 0.4) ? ("⚠️ 발 검출률 낮음 (" + Math.round(mm.okRatio * 100) + "%) — 참고용 수치 · ") : "";
   $("mtFocusSummary").textContent = lowTxt + "이 구간 요약 · " + idLine + " · 총 이동 " + fmtLen(mm.totalDist, r.calibrated) + " · 평균 " + fmtSpd(mm.avgSpeed, r.calibrated) +
@@ -1509,7 +1581,15 @@ function openFocus(startT) {
   $("mtFocus").hidden = false;
   try { document.body.classList.add("mt-focus-lock"); } catch (e) { /* ignore */ }
   S.curT = Math.max(r.t0, Math.min(r.t1, S.curT));
-  S.auto.open = true;                               // 2.8: 집중 보기를 열면 '🎙 자동 해설'을 기본으로 펼침
+  // 3.12: 장면 상태 초기화 + 장면 목록·키 포인트 배너 갱신
+  S.focusSceneSel = -1;
+  renderFocusScenes();
+  updateFocusKey();
+  const fdt = $("mtFocusDrillText");
+  const fdd = $("mtFocusDrill");
+  if (fdt) fdt.textContent = (S.commentary && S.commentary.drill) || "";
+  if (fdd) fdd.hidden = !(S.commentary && S.commentary.drill);
+  S.auto.open = false;                              // 3.12: 집중 보기는 장면 카드 · 번호 버튼이 먼저 — 자동 해설은 접어 둔다
   const sc = $("mtFocusScroll"); if (sc) sc.scrollTop = 0;
   updateAutoCommentary(false);
   setPlayButtons(false);
@@ -1807,6 +1887,15 @@ function bind() {
   });
   $("mtTagChips").addEventListener("click", e => {
     const b = e.target.closest ? e.target.closest(".mt-tagchip") : null;
+    if (!b || !S.result) return;
+    const s = S.result.tags.segments[parseInt(b.getAttribute("data-i"), 10)];
+    if (!s) return;
+    pausePlay();
+    seekTo(s.t0 + Math.min(0.05, (s.t1 - s.t0) / 2));
+  });
+  const fsc = $("mtFocusScenes");
+  if (fsc) fsc.addEventListener("click", e => {
+    const b = e.target.closest ? e.target.closest(".mt-focus-scene") : null;
     if (!b || !S.result) return;
     const s = S.result.tags.segments[parseInt(b.getAttribute("data-i"), 10)];
     if (!s) return;

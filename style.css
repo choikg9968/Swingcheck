@@ -1098,13 +1098,48 @@ body.mt-focus-lock{ overflow:hidden; }
 .mt-focus-pin i{ display:block; width:24px; height:24px; border-radius:50%; background:#fb923c; border:4px solid #fff; box-shadow:0 0 0 6px rgba(255,255,255,.22); }
 .mt-focus-pin span{ font-size:.6rem; font-weight:800; color:#fff; background:rgba(0,0,0,.58); border-radius:999px; padding:1px 6px; white-space:nowrap; }
 .mt-focus-tag{ position:absolute; top:8px; right:8px; max-width:62%; padding:4px 10px; border-radius:999px; font-size:.7rem; font-weight:800; background:rgba(15,23,42,.72); color:#e5e7eb; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.mt-focus-honest{ position:absolute; left:8px; bottom:8px; padding:3px 7px; border-radius:8px; background:rgba(0,0,0,.55); color:#e6f5e8; font-size:.6rem; font-weight:700; }
+.mt-focus-honest{ position:absolute; left:8px; top:8px; max-width:52%; padding:3px 7px; border-radius:8px; background:rgba(0,0,0,.55); color:#e6f5e8; font-size:.6rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .mt-focus-timeline-row{ flex:none; display:flex; flex-direction:column; gap:5px; }
 .mt-focus-timeline-row #mtFocusTimeline{ margin-top:0; background:#eef5ef; border:1px solid rgba(255,255,255,.35); border-radius:10px; }
 .mt-focus-ctl{ display:flex; align-items:center; gap:8px; }
 .mt-focus-ctl #mtFocusPlay{ flex:0 0 48px; min-height:40px; font-size:1rem; }
 .mt-focus-ctl #mtFocusScrub{ flex:1 1 auto; min-width:0; accent-color:var(--ball); height:32px; }
 .mt-focus-ctl .mt-time{ flex:none; color:#e6f5e8; font-size:.72rem; }
+/* ── 3.12: 집중 보기 단순화 — 1줄 핵심 배너 · 번호 장면 버튼 · 접히는 연습 드릴 ── */
+.mt-focus-key{ flex:none; display:flex; align-items:center; gap:6px; min-width:0; padding:6px 9px; border-radius:12px; background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.24); color:#f2fbf3; font-size:.75rem; font-weight:700; line-height:1.3; }
+.mt-focus-key b{ flex:none; padding:2px 7px; border-radius:999px; background:var(--ball); color:var(--ball-ink); font-size:.66rem; font-weight:900; letter-spacing:-.01em; }
+.mt-focus-key span{ flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mt-focus-key .mt-focus-key-hint{ flex:none; color:#cfe6d3; font-size:.66rem; font-weight:700; }
+.mt-focus-key .mt-focus-key-hint[hidden]{ display:none; }
+.mt-focus-scenes{ display:flex; gap:6px; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; padding:1px 1px 3px; scrollbar-width:none; }
+.mt-focus-scenes::-webkit-scrollbar{ display:none; }
+.mt-focus-scene{ flex:0 0 auto; display:inline-flex; align-items:center; gap:4px; min-height:36px; padding:0 11px; border-radius:999px; border:1px solid rgba(255,255,255,.32); border-left:4px solid var(--tc, #94a3b8); background:rgba(255,255,255,.10); color:#f2fbf3; font:inherit; font-size:.76rem; font-weight:800; white-space:nowrap; cursor:pointer; }
+.mt-focus-scene b{ color:var(--ball); font-weight:900; }
+.mt-focus-scene > span{ color:#cfe6d3; font-size:.64rem; font-weight:700; }
+.mt-focus-scene .mt-scene-memo{ font-style:normal; font-size:.7rem; }
+.mt-focus-scene.on{ background:var(--ball); border-color:var(--ball); border-left-color:var(--tc, #14532d); color:var(--ball-ink); }
+.mt-focus-scene.on b, .mt-focus-scene.on > span{ color:var(--ball-ink); }
+.mt-focus-scene:focus-visible{ outline:2px solid var(--ball); outline-offset:2px; }
+.mt-focus-scenes-empty{ font-size:.72rem; color:#cfe6d3; padding:6px 2px; }
+.mt-focus-drill{ margin-top:5px; border:1px solid #d7e5d9; border-radius:12px; background:#eef5ef; }
+.mt-focus-drill[hidden]{ display:none; }
+.mt-focus-drill summary{ cursor:pointer; padding:8px 10px; font-size:.78rem; font-weight:900; color:#0f5b2e; }
+.mt-focus-drill p{ margin:0; padding:0 10px 9px; font-size:.78rem; line-height:1.5; color:#254534; }
+.mt-focus-fold{ flex:none; border-radius:16px; background:#f6faf6; color:#10231a; border:1px solid #d7e5d9; padding:0 12px; }
+.mt-focus-fold[hidden]{ display:none; }
+.mt-focus-fold > summary{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-height:44px; cursor:pointer; font-size:.84rem; }
+.mt-focus-fold > summary b{ font-weight:900; }
+.mt-focus-fold > summary span{ font-size:.66rem; color:#4b6353; font-weight:600; }
+.mt-focus-fold[open] > summary{ border-bottom:1px solid #d7e5d9; padding-bottom:6px; }
+.mt-focus-fold .mt-focus-tac{ padding:8px 0 10px; }
+/* 접힌 패널 안은 밝은 배경 — 집중 보기 바용 흰 글자/반투명 칩 색을 밝은 카드 색으로 되돌린다 */
+.mt-focus-fold .mt-tac-title{ color:#10231a; }
+.mt-focus-fold .mt-tac-honest{ display:block; }
+.mt-focus-fold .mt-tac-chip{ background:#ffffff; border-color:#c9dccf; color:#10231a; }
+.mt-focus-fold .mt-tac-chip.on{ background:var(--court); border-color:var(--court); color:var(--ball); }
+.mt-focus-fold .mt-tac-verdict{ background:#eef5ef; border-color:#c9dccf; }
+.mt-focus-fold .mt-tac-verdict button{ color:#10231a; }
+.mt-focus-fold .mt-tac-verdict button.on{ background:var(--court); color:var(--ball); }
 .mt-focus-desc{ flex:1 1 auto; min-height:0; overflow-y:auto; padding:11px 13px; border-radius:16px; background:#f6faf6; color:#10231a; display:flex; flex-direction:column; gap:4px; }
 .mt-focus-desc-head{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .mt-focus-desc-head .tiny{ margin:0; color:#4b6353; font-size:.7rem; }
@@ -1538,6 +1573,8 @@ body.s3d-open{ overflow: hidden; }
 #courtsView .ct-kk-err, .courts-scope .ct-kk-err{ position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2900; width:min(86%, 320px); padding:16px 14px 14px; border-radius:16px; background:rgba(255,255,255,.97); color:#111214; text-align:center; box-shadow:0 6px 24px rgba(0,0,0,.25); }
 #courtsView .ct-kk-err p, .courts-scope .ct-kk-err p{ margin:0 0 10px; font-size:12.5px; line-height:1.5; }
 #courtsView .ct-kk-err b, .courts-scope .ct-kk-err b{ display:block; font-size:13.5px; margin-bottom:3px; }
+#courtsView .ct-kk-err .ct-kk-reason, .courts-scope .ct-kk-err .ct-kk-reason{ display:block; margin:-4px 0 10px; padding:4px 7px; border-radius:8px; background:rgba(17,18,20,.06); color:#5b6470; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:10.5px; line-height:1.4; word-break:break-word; }
+#courtsView .ct-kk-err .ct-kk-reason[hidden], .courts-scope .ct-kk-err .ct-kk-reason[hidden]{ display:none; }
 #courtsView .ct-kk-err button, .courts-scope .ct-kk-err button{ min-height:40px; padding:0 14px; border:0; border-radius:10px; background:#1B6B3A; color:#fff; font:inherit; font-size:12.5px; font-weight:800; cursor:pointer; }
 @media (prefers-color-scheme: dark){ #courtsView .ct-kk-err, .courts-scope .ct-kk-err{ background:rgba(24,27,32,.97); color:#F4F5F7; } }
 
