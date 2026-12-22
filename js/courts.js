@@ -1003,6 +1003,25 @@ function renderMap(items) {
 // ── 카카오 실시간 전국 장소 검색 (kakao.maps.services.Places) ────────────────
 function onKakaoIdle() {
   if (kk.status !== "ready") return;
+  // 실측 Kakao SDK(4.6.4): panTo·setLevel(animate) 애니메이션 중에 setPosition 하면 오버레이의
+  // 화면 좌표(Uc)가 중간 시점 기준으로 굳어 idle 뒤에도 요소가 DOM에서 빠질 수 있다(실측 확인).
+  // idle 마다 현재 지도 변환으로 다시 계산해서 내 위치 마커·안내가 확실히 보이게 한다.
+  if (state.geo && kk.me) {
+    try { kakaoRenderMe(); } catch (e) { /* ignore */ }
+  }
+  if (kk.info) {
+    try {
+      let p = null;
+      if (state.liveSelected) {
+        const l = (kk.liveByTab[state.tab] || []).find((x) => x.id === state.liveSelected);
+        if (l) p = new kakao.maps.LatLng(l.lat, l.lng);
+      } else if (state.selected) {
+        const c = (state.lastItems || []).find((x) => x.id === state.selected);
+        if (c) p = kakaoPos(c);
+      }
+      if (p) kk.info.setPosition(p);
+    } catch (e) { /* ignore */ }
+  }
   scheduleAreaSearch({ debounce: 900 });
 }
 
@@ -1101,6 +1120,7 @@ function runAreaSearch(opts) {
     if (state.tab === tab) {
       const cleaned = [];
       const seen = new Set();
+      let dupN = 0;
       collected.forEach((p) => {
         if (cleaned.length >= LIVE_MAX) return;
         const lat = Number(p.y), lng = Number(p.x);
@@ -1108,7 +1128,7 @@ function runAreaSearch(opts) {
         const pid = String(p.id || (lat.toFixed(5) + "," + lng.toFixed(5)));
         if (seen.has(pid)) return;
         seen.add(pid);
-        if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) return;
+        if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) { dupN++; return; }
         cleaned.push({
           id: "live-" + pid, pid: pid,
           name: p.place_name || "이름 없음",
@@ -1122,7 +1142,8 @@ function runAreaSearch(opts) {
       });
       kk.liveByTab[tab] = cleaned;
       kk.liveStatus[tab] = cleaned.length ? ("검색 " + cleaned.length + "곳")
-        : (hadError ? "카카오 검색을 불러오지 못했어요" : "이 지역에서 카카오 검색 결과가 없어요");
+        : (hadError ? "카카오 검색을 불러오지 못했어요"
+          : (dupN > 0 ? "검색 " + dupN + "곳은 확인된 핀으로 표시 중" : "이 지역에서 카카오 검색 결과가 없어요"));
       renderKakaoLive();
       renderMapCount();
     } else {
