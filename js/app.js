@@ -1,0 +1,856 @@
+// 스윙 체크 — 화면 조립과 흐름
+import { STANDARD, METRIC_INFO, STD_BADGE, STD_LIMIT,
+  loadMeasuredMotion, measuredLoaded, motionSourceOf, motionMeta, badgeOf, limitOf, attributionOf, STD_CREDIT } from "./standard.js";
+import { measure, evaluate, lessonFor, fmtVal, fmtValue, fmtRange } from "./core.js";
+import { analyzePhases, phaseIdxOf, phaseLabel } from "./phases.js";
+import { loadModel, extractFrames, probeVideo } from "./pose.js";
+import { createPlayer } from "./player.js";
+import { readPref, writePref, readSess, writeSess, listRecords, saveRecord, updateRecord, clearRecords, saveLastError } from "./store.js";
+import { smoothFrames } from "./smooth.js";
+import { phaseOfMetric, rowsByPhase, flagCount, sayFor, signNote, valueLine } from "./metricphase.js";
+
+const $ = id => document.getElementById(id);
+const MAX_DUR = 10.05;
+const DETECT_OK = 0.7;   // 이 아래면 촬영 안내를 띄운다
+const DETECT_MIN = 0.5;  // 이 아래면 분석을 멈춘다(자세를 만들어 내지 않는다)
+let player = null;
+
+const state = {
+  stroke: "fh", hand: "R",
+  file: null, video: null,
+  frames: null, rawFrames: null, W: 0, H: 0, fps: 15, duration: 0, model: "lite",
+  analysis: null, report: null, values: null,
+  impactOverride: null, recordKey: null,
+  detection: null, candidates: [], candidate: 0, candScores: {},
+  precise: false, busy: false,
+  stdCache: {}
+};
+
+// ---- 정밀 모드(30fps·풀 모델) 예상 소요 ----
+function preciseEstimate(dur) {
+  const d = dur > 0 ? dur : 10;
+  const frames = Math.max(2, Math.floor(d * 30));
+  const base = frames * 0.34; // 프레임당 대략 0.34초(풀 모델, 실측 0.31 + 모델 로드)
+  const lo = Math.max(10, base * 0.6), hi = Math.max(20, base * 1.6);
+  const fmt = s => s >= 90 ? Math.round(s / 60) + "분" : Math.max(5, Math.round(s / 5) * 5) + "초";
+  return { frames: frames, lo: lo, hi: hi, text: "정밀 모드: 30fps로 " + frames + "프레임 · 예상 " + fmt(lo) + "~" + fmt(hi) };
+}
+function syncPreciseUI() {
+  const box = $("preciseEst"), t = $("preciseToggle");
+  if (t) state.precise = !!t.checked;
+  if (!box) return;
+  if (!state.precise || !state.video) { box.hidden = true; box.textContent = ""; return; }
+  box.textContent = preciseEstimate(state.video.duration).text;
+  box.hidden = false;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// ---- 넓은 화면 표시 ----
+const mqWide = window.matchMedia ? window.matchMedia("(min-width: 760px)") : null;
+function syncWide() {
+  if (mqWide && mqWide.matches) document.documentElement.setAttribute("data-wide", "");
+  else document.documentElement.removeAttribute("data-wide");
+}
+
+// ---- 초기 상태: 저장된 선택만 읽는다(쓰지 않음) ----
+// 이전 버전 저장값(4종) → 3.2 7종 id
+const STROKE_MIGRATE = { forehand: "fh", backhand: "bh2", volley: "fhv", serve: "serve" };
+const SUB_OPTS = {
+  backhand: { label: "백핸드 종류", opts: [{ id: "bh2", label: "투핸드" }, { id: "bh1", label: "원핸드" }] },
+  volley: { label: "발리 종류", opts: [{ id: "fhv", label: "포 발리" }, { id: "bhv", label: "백 발리" }] }
+};
+function strokeGroupOf(id) {
+  if (id === "bh2" || id === "bh1") return "backhand";
+  if (id === "fhv" || id === "bhv") return "volley";
+  return null;
+}
+function initPrefs() {
+  let st = readPref("stroke");
+  if (STROKE_MIGRATE[st]) st = STROKE_MIGRATE[st];
+  if (st && STANDARD[st]) state.stroke = st;
+  const hd = readPref("hand"); if (hd === "L" || hd === "R") state.hand = hd;
+  syncStrokeUI(); syncHandUI();
+}
+// 3.2: 메인 5개(포핸드·백핸드·서브·발리·스매시) + 백핸드/발리 세부 알약(투핸드|원핸드, 포 발리|백 발리) = 7종 1:1
+function syncStrokeUI() {
+  const g = strokeGroupOf(state.stroke);
+  document.querySelectorAll("#strokeButtons .stroke-btn").forEach(b => {
+    const ds = b.getAttribute("data-stroke");
+    const grp = b.getAttribute("data-group");
+    const on = ds === state.stroke || (!!grp && grp === g);
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const sub = $("strokeSub");
+  if (sub) {
+    if (g) {
+      const def = SUB_OPTS[g];
+      sub.innerHTML = "<span class=\"sub-label\">" + def.label + "</span>" + def.opts.map(o =>
+        "<button type=\"button\" class=\"sub-pill" + (o.id === state.stroke ? " on" : "") +
+        "\" data-stroke=\"" + o.id + "\" aria-pressed=\"" + (o.id === state.stroke ? "true" : "false") + "\">" + o.label + "</button>").join("");
+      sub.hidden = false;
+    } else {
+      sub.innerHTML = "";
+      sub.hidden = true;
+    }
+  }
+  const now = $("strokeNow");
+  if (now) now.textContent = (STANDARD[state.stroke] || {}).label || "";
+}
+function syncHandUI() {
+  document.querySelectorAll("#handSeg button").forEach(b => {
+    const on = b.getAttribute("data-hand") === state.hand;
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+// ---- 이전 영상의 결과·파일 정보를 남기지 않는다 ----
+// (1.1에서 8.0초 영상을 고른 뒤 화면에 이전 9.82초 영상의 임팩트 9.73초가 남아 있었다)
+function invalidateAnalysis() {
+  state.frames = null; state.rawFrames = null;
+  state.analysis = null; state.report = null; state.values = null;
+  state.impactOverride = null; state.recordKey = null; state.detection = null;
+  state.candidates = []; state.candidate = 0; state.candScores = {};
+  state.duration = 0; state.fps = 15; state.model = "lite";
+  if (player) player.reset();
+  $("resultSection").hidden = true;
+  $("detectBlock").hidden = true;
+  $("errorCard").hidden = true;
+  $("impactTime").textContent = "–";
+  $("impactAutoNote").textContent = "";
+  $("detectPill").textContent = "자세 검출 –";
+  $("detectWarn").hidden = true;
+  $("pickCard").hidden = true;
+  $("pickList").innerHTML = "";
+  if ($("phaseCard")) $("phaseCard").hidden = true;
+}
+
+// ---- 스윙 선택(7종 1:1) ----
+function selectStroke(s) {
+  if (!STANDARD[s]) return;
+  if (s === state.stroke) { syncStrokeUI(); return; }
+  if (state.busy) return;
+  state.stroke = s; writePref("stroke", s); syncStrokeUI();
+  syncRefVideo();
+  if (state.frames) {
+    state.impactOverride = null;
+    state.candScores = {};
+    if (recomputeAll({ candidate: null })) {
+      state.recordKey = saveRecord(makeRecord());
+      $("resultSection").hidden = false;
+      renderAll(false); renderHistory();
+    }
+  }
+}
+
+// ---- 파일 선택 ----
+let probeSeq = 0;
+async function onFilePicked() {
+  const inp = $("fileInput");
+  const file = inp.files && inp.files[0];
+  $("fileMsg").textContent = ""; $("fileMsg").className = "msg";
+  $("runBtn").disabled = true;
+  // 이전 영상의 분석 결과는 새 파일을 고른 순간 내린다.
+  state.file = null; state.video = null;
+  invalidateAnalysis();
+  if (!file) { $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "휴대폰 갤러리에서 고르기"; return; }
+  $("fileText").textContent = "확인 중…";
+  $("fileSub").textContent = "길이·해상도 확인 중…";
+  const seq = ++probeSeq;
+  try {
+    const info = await probeVideo(file);
+    if (seq !== probeSeq) { try { URL.revokeObjectURL(info.url); } catch (e) {} return; }
+    if (info.duration > MAX_DUR) {
+      $("fileMsg").textContent = "영상이 " + info.duration.toFixed(1) + "초예요. 10초 이내 영상만 분석할 수 있어요. 영상을 잘라서 다시 올려 주세요.";
+      $("fileMsg").className = "msg bad";
+      $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "10초 이내 영상으로 다시 골라 주세요";
+      state.file = null; state.video = null; $("runBtn").disabled = true;
+      return;
+    }
+    if (!(info.duration > 0.3)) {
+      $("fileMsg").textContent = "영상이 너무 짧아요. 스윙이 들어간 1~10초 영상을 올려 주세요.";
+      $("fileMsg").className = "msg bad";
+      $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "다시 골라 주세요";
+      return;
+    }
+    state.file = file; state.video = info;
+    $("fileText").textContent = file.name && file.name.length > 26 ? file.name.slice(0, 24) + "…" : (file.name || "선택한 영상");
+    $("fileSub").textContent = info.duration.toFixed(1) + "초 · " + (info.width || "?") + "×" + (info.height || "?");
+    $("runBtn").disabled = false;
+    syncPreciseUI();
+  } catch (e) {
+    if (seq !== probeSeq) return;
+    $("fileMsg").textContent = (e && e.message) ? e.message : "영상을 열지 못했어요.";
+    $("fileMsg").className = "msg bad";
+    $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "다시 골라 주세요";
+  }
+}
+
+// ---- 분석 실행 ----
+function setProgress(frac, text) {
+  $("progressWrap").hidden = false;
+  $("progressBar").style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + "%";
+  $("progressText").textContent = text;
+}
+function clearProgress() { $("progressWrap").hidden = true; $("progressBar").style.width = "0%"; $("progressText").textContent = ""; }
+
+function showError(stage, err) {
+  const msg = (err && err.message) ? err.message : String(err);
+  $("errorCard").hidden = false;
+  $("errorTitle").textContent = stage === "model" ? "분석 모델을 불러오지 못했어요" : "영상 분석에 실패했어요";
+  $("errorText").textContent = msg;
+  const kind = stage === "model" ? "모델 로드" : "영상 분석";
+  const body = "스윙 체크에서 " + kind + "가 실패했어. 사유: " + msg.replace(/\s+/g, " ").slice(0, 400);
+  $("errorPrompt").setAttribute("href", "prompt:" + body);
+  saveLastError(stage, msg);
+  try { $("errorCard").scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) { /* ignore */ }
+}
+
+// 자세가 거의 안 잡힌 영상: 모델 탓으로 돌리지 않고 촬영 원인을 그대로 알린다.
+function showDetectBlock(det) {
+  const d = det || { found: 0, total: 0, ratio: 0 };
+  const pct = Math.round((d.ratio || 0) * 100);
+  $("errorCard").hidden = true;
+  $("resultSection").hidden = true;
+  $("detectBlock").hidden = false;
+  $("blockPct").textContent = "자세 검출 " + pct + "% (" + d.found + "/" + d.total + " 프레임)";
+  $("blockLead").textContent = pct < 20
+    ? "사람이 화면에 거의 없어요. 카메라가 코트 바닥을 비추고 있거나, 선수가 프레임 밖으로 나간 것 같아요."
+    : "사람을 찾은 프레임이 " + d.found + "개뿐이라 자세를 읽을 수 없어요. 촬영 상태를 고치면 바로 좋아져요.";
+  $("blockList").innerHTML = DETECT_TIPS.map(t => "<li>" + escapeHtml(t) + "</li>").join("");
+  try { $("detectBlock").scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) { /* ignore */ }
+}
+
+const DETECT_TIPS = [
+  "몸이 화면 세로의 40% 이상 차게 — 폰을 3~5m 앞에 두고 가슴 높이에 고정",
+  "전신과 라켓이 프레임 안에 — 머리나 발이 잘리면 검출이 끊겨요",
+  "측면 45°에서 — 정면이나 등 뒤에서 찍으면 팔이 몸에 가려요",
+  "밝게, 역광 피하기 — 창문을 등지고 찍으면 사람이 뭉개져요"
+];
+
+async function runAnalysis() {
+  if (state.busy || !state.file) return;
+  state.busy = true;
+  $("runBtn").disabled = true; $("errorCard").hidden = true; $("resultSection").hidden = true;
+  $("detectBlock").hidden = true;
+  const precise = state.precise;
+  const tag = precise ? "정밀 모드 · " : "";
+  setProgress(0.02, tag + "분석 모델을 준비하는 중…");
+  let modelOk = false;
+  try {
+    await loadModel(t => { if (t) setProgress(0.02, tag + t); }, precise ? "full" : "lite");
+    modelOk = true;
+  } catch (e) {
+    state.busy = false; $("runBtn").disabled = false; clearProgress();
+    showError("model", e);
+    return;
+  }
+  try {
+    if (!modelOk) throw new Error("모델이 준비되지 않았습니다.");
+    setProgress(0.05, tag + "영상 프레임을 분석하는 중…");
+    const res = await extractFrames(state.file, precise ? 30 : null, (i, n) => {
+      setProgress(0.05 + 0.95 * i / n, tag + "프레임 분석 중 " + Math.round(i / n * 100) + "% (" + i + "/" + n + ") · 기기에 따라 30초~몇 분 걸릴 수 있어요");
+    }, null, { model: precise ? "full" : "lite" });
+    // 좌표 지터를 줄인 프레임으로 검출·측정한다(원본은 보관: 지터 비교·진단용)
+    state.rawFrames = res.frames;
+    state.frames = smoothFrames(res.frames);
+    state.W = res.W; state.H = res.H; state.fps = res.fps; state.duration = res.duration; state.model = res.model;
+    state.impactOverride = null; state.candidate = 0; state.candScores = {};
+    clearProgress();
+    $("errorCard").hidden = true;
+    const ok = recomputeAll({ candidate: null });
+    if (ok) {
+      state.recordKey = saveRecord(makeRecord());
+      $("resultSection").hidden = false;
+      renderAll(false);
+      renderHistory();
+      try { $("resultSection").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { /* ignore */ }
+    }
+  } catch (e) {
+    clearProgress();
+    showError("extract", e);
+  } finally {
+    state.busy = false; $("runBtn").disabled = false;
+  }
+}
+
+// ---- 계산: 단일 경로 ----
+// opts.candidate: 분석할 스윙 번호(없으면 점수 최고 후보) · opts.impOverride: 수동 임팩트 프레임
+function recomputeAll(opts) {
+  const o = opts || {};
+  if (!state.frames) return false;
+  const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke,
+    (o.impOverride === undefined ? null : o.impOverride),
+    { candidate: (o.candidate === undefined ? state.candidate : o.candidate) });
+  if (a.blocked) {
+    state.analysis = null; state.report = null; state.values = null;
+    state.detection = a.detection; state.candidates = []; state.candidate = 0; state.candScores = {};
+    $("pickCard").hidden = true;
+    showDetectBlock(a.detection);
+    return false;
+  }
+  if (a.error) {
+    showError("extract", new Error(a.error));
+    return false;
+  }
+  state.analysis = a;
+  state.candidates = a.candidates || [];
+  state.candidate = a.candidateIndex || 0;
+  state.detection = a.detection || null;
+  const idx = phaseIdxOf(a.phases);
+  const values = measure(state.frames, idx, state.hand);
+  const report = evaluate(state.stroke, values);
+  state.values = values; state.report = report;
+  state.impactOverride = (o.impOverride === undefined || o.impOverride === null) ? null : a.imp;
+  return true;
+}
+
+// 후보 하나의 점수만 따로 계산한다("각각 분석")
+function scoreCandidate(k) {
+  const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke, null, { candidate: k });
+  if (!a || a.error || a.blocked || !a.phases) return null;
+  const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand));
+  return { score: rep.score, grade: rep.grade, t: a.tImpact, imp: a.imp };
+}
+
+function makeRecord() {
+  const r = state.report, a = state.analysis;
+  const top = r.top ? {
+    k: r.top.k, label: r.top.label, short: r.top.short,
+    value: isFinite(r.top.value) ? Math.round(r.top.value * 100) / 100 : null,
+    unit: r.top.unit, status: r.top.status, lo: r.top.lo, hi: r.top.hi, dec: r.top.dec
+  } : null;
+  const det = state.detection || { found: a.found, total: a.total, ratio: (a.found / a.total) };
+  return {
+    ts: Date.now(), v: 2, stroke: state.stroke, strokeLabel: r.strokeLabel, hand: state.hand,
+    score: r.score, grade: r.grade, top: top,
+    tImpact: Math.round(a.tImpact * 100) / 100,
+    adjusted: state.impactOverride !== null, conf: a.confidence.level,
+    detectPct: Math.round(det.ratio * 100), detectN: det.found, detectTotal: det.total,
+    swingCount: (a.candidates || []).length, swingPick: (a.candidateIndex || 0) + 1,
+    model: state.model, fps: state.fps
+  };
+}
+
+// ---- 그리기 ----
+function renderAll(keepP) {
+  const r = state.report, a = state.analysis;
+  if (!r || !a) return;
+  const cands = state.candidates || [];
+  const multi = cands.length > 1;
+  // 스코어카드
+  $("strokeBadge").textContent = r.strokeLabel + (state.hand === "L" ? " · 왼손" : " · 오른손");
+  $("stdBadge").textContent = badgeOf(state.stroke);
+  $("stdBadge").classList.toggle("synth", motionSourceOf(state.stroke) !== "measured");
+  $("scoreNum").textContent = r.score;
+  $("scoreGrade").textContent = r.grade;
+  $("scoreSub").textContent = (r.flagged.length ? "기준 이탈 " + r.flagged.length + "개" : "모든 지표 기준 범위 안") +
+    " · 임팩트 " + a.tImpact.toFixed(2) + "초" +
+    (multi ? " · " + (state.candidate + 1) + "번째 스윙" : "");
+
+  // 자세 검출률: 숫자를 그대로 보여 주고, 70% 아래면 촬영 안내를 띄운다
+  const det = state.detection || { found: a.found, total: a.total, ratio: a.found / a.total };
+  const pct = Math.round(det.ratio * 100);
+  const dp = $("detectPill");
+  dp.textContent = "자세 검출 " + pct + "% (" + det.found + "/" + det.total + ")";
+  dp.classList.toggle("low", det.ratio < DETECT_OK);
+  if (det.ratio < DETECT_OK) {
+    $("detectWarn").hidden = false;
+    $("detectWarnTitle").textContent = "자세 검출 " + pct + "% — 다시 찍는 게 좋아요";
+    $("detectWarnLead").textContent = "사람을 찾은 프레임이 " + det.found + "/" + det.total + "개예요. 점수보다 촬영을 먼저 고치면 검출이 100%까지 올라가요.";
+    $("detectWarnList").innerHTML = DETECT_TIPS.map(t => "<li>" + escapeHtml(t) + "</li>").join("");
+  } else {
+    $("detectWarn").hidden = true;
+  }
+
+  // 스윙 후보 목록(어느 것을 분석했는지 화면에 명시)
+  renderPicks();
+
+  // 단계별 점검: 지표 ↔ 단계 대응표로 묶어 칩 배지와 단계 카드에 쓴다(판정은 report 하나만)
+  const pr = phaseRowsData(r);
+  state.phaseRows = pr;
+
+
+  // 원포인트 레슨 (1.5: 서브일 때 토스 코칭 큐 한 줄이 본문에 붙는다 — 판정·점수는 그대로)
+  const les = lessonFor(r.top, state.stroke);
+  $("lessonHeadline").textContent = les.headline;
+  $("lessonValue").textContent = les.valueLine || "";
+  $("lessonValue").hidden = !les.valueLine;
+  $("lessonWhy").innerHTML = les.why.map(w => "<p>" + escapeHtml(w) + "</p>").join("");
+  $("drillList").innerHTML = les.drills.map(d =>
+    "<li><div class=\"drill-name\">" + escapeHtml(d.name) + "</div>" +
+    "<div class=\"drill-how\">" + escapeHtml(d.how) + "</div>" +
+    "<div class=\"drill-meta\"><span class=\"drill-target\">목표 · " + escapeHtml(d.target) + "</span>" +
+    "<span class=\"drill-check\">확인 · " + escapeHtml(d.check) + "</span></div></li>"
+  ).join("");
+
+  // 임팩트 조정
+  const slider = $("impactSlider");
+  slider.max = String(Math.max(1, state.frames.length - 1));
+  slider.value = String(a.imp);
+  $("impactTime").textContent = a.tImpact.toFixed(2) + "초";
+  $("impactAutoNote").textContent = state.impactOverride === null
+    ? "자동 검출" + (cands.length > 1 ? " · " + (state.candidate + 1) + "번째 스윙" : "")
+    : "자동 검출 " + state.frames[a.impAuto].t.toFixed(2) + "초 → 보정됨";
+  const conf = a.confidence;
+  const confEl = $("confBadge");
+  if (conf.level === "high") {
+    confEl.className = "conf high";
+    confEl.innerHTML = "<b>자동 검출 신뢰 높음</b>" + (conf.reasons.length ? "" : "");
+    $("impactHint").textContent = "임팩트 시점이 어긋나 보이면 아래 슬라이더로 직접 맞춰 주세요.";
+  } else {
+    confEl.className = "conf low";
+    confEl.innerHTML = "<b>자동 검출이 애매합니다 — 직접 맞춰 주세요</b><span>" + escapeHtml(conf.reasons.join(" · ")) + "</span>";
+    $("impactHint").textContent = "슬라이더를 움직여 실제로 라켓이 공에 닿는 순간에 맞추면 결과가 다시 계산됩니다.";
+  }
+  $("resetImpact").hidden = state.impactOverride === null;
+
+  // 표준 vs 내 영상: 동기 비교 플레이어
+  // (같은 p를 유지한 채 다시 그리게 keepP를 넘긴다. 새 분석·종목 변경은 처음(1단계)부터)
+  if (player) {
+    try {
+      player.setData({
+        videoUrl: state.video ? state.video.url : "",
+        frames: state.frames, phases: a.phases, hand: state.hand,
+        W: state.W, H: state.H,
+        phaseRows: pr, stroke: state.stroke
+      }, { keepP: !!keepP });
+      player.setConfidence(a.confidence);
+      const k = (player.currentPhase && player.currentPhase() !== null) ? player.currentPhase() : 0;
+      renderPhaseCard(k, true);
+    } catch (e) {
+      // 비교 화면이 깨져도 분석 결과(점수·레슨)는 그대로 보여 준다
+      try { console.warn("비교 플레이어:", e); } catch (e2) { /* ignore */ }
+    }
+  }
+
+  // 전체 비교 표 — 3.4: 지표 | 나 | 표준 | 차이(Δ) | 판정  (표준값 = 기준 범위 중앙값 · Δ = 나 − 표준) · 기본 펼침
+  const rows = r.rows;
+  const statusText = st => st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : "측정 불가";
+  const cls = st => st === "ok" ? "ok" : st === "edge" ? "edge" : st === "low" || st === "high" ? "bad" : "na";
+  const isNum = v => typeof v === "number" && isFinite(v);
+  const unitHtml = row => row.unit === "°" ? "°" : "<span class=\"u\">몸통길이</span>";
+  const deltaOf = row => {
+    if (!isNum(row.value) || !isNum(row.mid)) return { txt: "–", cls: "na" };
+    const d = row.value - row.mid;
+    const x = Math.abs(d).toFixed(row.dec);
+    const s = (d > 0 ? "+" : (d < 0 ? "−" : "±")) + x;
+    const c = row.flag ? "bad" : (row.status === "edge" ? "edge" : "ok");
+    return { txt: s + (row.unit === "°" ? "°" : ""), cls: c };
+  };
+  $("metricsTable").innerHTML =
+    "<thead><tr><th>지표</th><th>나</th><th>표준</th><th>차이(Δ)</th><th>판정</th></tr></thead><tbody>" +
+    rows.map(row => {
+      const dl = deltaOf(row);
+      return "<tr class=\"m-row\"><td><b>" + escapeHtml(row.label) + "</b></td>" +
+        "<td class=\"num\">" + escapeHtml(fmtVal(row.value, row.dec)) + unitHtml(row) + "</td>" +
+        "<td class=\"num\">" + escapeHtml(isNum(row.mid) ? fmtVal(row.mid, row.dec) : "–") + unitHtml(row) +
+        "<em class=\"band-src\">" + escapeHtml(isNum(row.lo) && isNum(row.hi) ? (fmtVal(row.lo, row.dec) + "~" + fmtVal(row.hi, row.dec)) : "") + "</em></td>" +
+        "<td class=\"num delta " + dl.cls + "\">" + escapeHtml(dl.txt) + "</td>" +
+        "<td><span class=\"tag " + cls(row.status) + "\">" + statusText(row.status) + "</span></td></tr>" +
+        "<tr class=\"src-row\"><td colspan=\"5\">근거: " + escapeHtml(row.src) + "</td></tr>";
+    }).join("") + "</tbody>";
+  $("detailCount").textContent = r.flagged.length ? "(" + r.flagged.length + "개 범위 밖 · " + rows.length + "개 지표)" : "(모두 범위 안 · " + rows.length + "개 지표)";
+  $("detailBox").open = true;   // 3.4: 항상 기본 펼침(이탈 3개 이상이어도 접지 않는다)
+
+  // 저장 버튼 문구
+  $("saveBtn").textContent = state.impactOverride === null ? "이 결과 기록에 저장" : "조정한 결과 저장";
+  $("saveNote").textContent = "";
+
+  // 한계 문구(표준 출처별) + 실측 표준 출처 표기
+  $("limitSynth").textContent = limitOf(state.stroke);
+  const credit = attributionOf(state.stroke);
+  $("creditLine").hidden = !credit;
+  $("creditText").textContent = credit ? STD_CREDIT + " — " + credit : "";
+  $("stdBadgeTop").textContent = badgeOf(state.stroke);
+  $("stdBadgeTop").classList.toggle("synth", motionSourceOf(state.stroke) !== "measured");
+  syncRefVideo();
+}
+
+// ── 표준 모션(우리 것) + 참고 영상(Pexels) 패널 ──────────────────────────────
+// 1.5: 실측 서브 시퀀스를 우리 3D 마네킹으로 그대로 렌더한 MP4(글자·자막 없음)를 번들한다.
+// 참고 영상 파일과 출처는 standard_motion.json의 source에 함께 적혀 있다(단일 출처).
+const STD_MOTION_VIDEO = { serve: "videos/standard_serve_motion.mp4" };
+// 웹 PWA 경량 빌드: 참고 영상 클립(videos/, 약 1MB)은 저장소에 넣지 않는다 → 파일 요청 없이 안내만 표시
+const WEB_NO_LOCAL_VIDEOS = true;
+let refStroke = "";
+let refTab = "std";
+function setRefTab(which) {
+  const w = which === "pexels" ? "pexels" : "std";
+  const bStd = $("refTabStd"), bPex = $("refTabPexels"), pStd = $("refPaneStd"), pPex = $("refPanePexels");
+  if (!bStd || !bPex || !pStd || !pPex) return;
+  const isStd = w === "std";
+  refTab = w;
+  bStd.classList.toggle("on", isStd); bStd.setAttribute("aria-selected", isStd ? "true" : "false");
+  bPex.classList.toggle("on", !isStd); bPex.setAttribute("aria-selected", !isStd ? "true" : "false");
+  pStd.hidden = !isStd; pPex.hidden = isStd;
+  const stdV = $("stdVideo"), refV = $("refVideo");
+  if (stdV) { try { isStd ? stdV.load() : stdV.pause(); } catch (e) { /* ignore */ } }
+  if (refV) { try { isStd ? refV.pause() : refV.load(); } catch (e) { /* ignore */ } }
+}
+function syncRefVideo() {
+  const card = $("refCard"), video = $("refVideo"), stdVideo = $("stdVideo");
+  if (!card || !video) return;
+  const meta = motionMeta(state.stroke);
+  const ref = meta && meta.reference ? meta.reference : null;
+  if (!ref || !ref.file) {
+    card.hidden = true;
+    if (refStroke) { try { video.pause(); } catch (e) { /* ignore */ } if (stdVideo) { try { stdVideo.pause(); } catch (e) { /* ignore */ } } }
+    refStroke = "";
+    return;
+  }
+  card.hidden = false;
+  $("refTitle").textContent = (STANDARD[state.stroke] ? STANDARD[state.stroke].label + " · " : "") + "Pexels";
+  $("refCredit").textContent = "영상: Pexels · " + meta.title + " · " + meta.author + " (" + meta.license + ")";
+  if (WEB_NO_LOCAL_VIDEOS) {
+    [stdVideo, video].forEach((v) => { if (!v) return; try { v.pause(); } catch (e) { /* ignore */ } v.removeAttribute("src"); v.style.display = "none"; });
+    const sn = $("stdVideoNote"), rc = $("refCredit");
+    if (sn) sn.textContent = "웹 빌드에는 3D 표준 모션을 렌더한 영상 클립을 넣지 않았어요 — 3D 표준은 홈의 3D 뷰어와 분석 화면의 3D 패널에서 그대로 볼 수 있습니다.";
+    if (rc) rc.textContent = "참고 영상 클립은 웹 빌드 용량을 줄이기 위해 포함하지 않았습니다. 원본: Pexels · " + (meta.title || "") + " · " + (meta.author || "") + " (" + (meta.license || "") + ")";
+    refStroke = state.stroke;
+    return;
+  }
+  const stdFile = STD_MOTION_VIDEO[state.stroke] || null;
+  if (stdVideo && stdFile) {
+    const want = "./" + stdFile;
+    if (stdVideo.getAttribute("src") !== want) { stdVideo.setAttribute("src", want); }
+  }
+  if (refStroke !== state.stroke) {
+    refStroke = state.stroke;
+    try { video.pause(); } catch (e) { /* ignore */ }
+    video.src = "./" + ref.file.replace(/^\.\//, "");
+    try { video.load(); } catch (e) { /* ignore */ }
+    // 종목이 바뀌면 기본 탭은 우리 표준 모션
+    setRefTab("std");
+  }
+}
+
+// ---- 스윙 후보 목록 ----
+function renderPicks() {
+  const list = state.candidates || [];
+  const card = $("pickCard"), box = $("pickList");
+  if (!card || !box) return;
+  // 3.4: 후보가 1개면 카드를 숨긴다(원포인트 레슨이 첫 화면 맨 위로 올라오게 — 1개뿐인 후보는 점수판 문구로 충분)
+  card.hidden = list.length <= 1;
+  if (list.length <= 1) return;
+  $("pickCount").textContent = list.length + "개";
+  $("pickAllBtn").hidden = list.length < 2;
+  box.innerHTML = list.map((c, k) => {
+    const on = k === state.candidate;
+    const sc = state.candScores[k];
+    return "<button type=\"button\" class=\"pick-item" + (on ? " on" : "") + "\" data-k=\"" + k + "\" aria-pressed=\"" + (on ? "true" : "false") + "\">" +
+      "<span class=\"pick-no\">" + (k + 1) + "</span>" +
+      "<span class=\"pick-t\">" + c.t.toFixed(2) + "초</span>" +
+      (on ? "<span class=\"pick-badge\">분석 중</span>" : "") +
+      "<span class=\"pick-score\">" + (sc ? "점수 " + sc.score : "눌러서 분석") + "</span></button>";
+  }).join("");
+  Array.from(box.querySelectorAll("button")).forEach(b => {
+    b.addEventListener("click", () => selectCandidate(parseInt(b.getAttribute("data-k"), 10)));
+  });
+  const note = $("pickNote");
+  if (note) {
+    if (list.length > 1) {
+      note.textContent = "한 클립에서 스윙 " + list.length + "개를 찾았어요. 지금은 " + (state.candidate + 1) +
+        "번째(" + list[state.candidate].t.toFixed(2) + "초)를 분석했어요. 다른 스윙을 누르면 그 스윙으로 다시 계산해요.";
+    } else {
+      note.textContent = "스윙 1개(" + list[0].t.toFixed(2) + "초)를 찾아 이것으로 분석했어요.";
+    }
+  }
+}
+
+function selectCandidate(k) {
+  if (state.busy || !state.frames) return;
+  if (k === state.candidate) return;
+  if (recomputeAll({ candidate: k })) {
+    renderAll(true);
+    if (state.recordKey) updateRecord(state.recordKey, makeRecord());
+    renderHistory();
+  }
+}
+
+function analyzeEach() {
+  if (state.busy || !state.frames) return;
+  const out = {};
+  for (let k = 0; k < state.candidates.length; k++) {
+    const s = scoreCandidate(k);
+    if (s) out[k] = s;
+  }
+  state.candScores = out;
+  renderPicks();
+}
+
+// ---- 단계별 점검 카드 (플레이어와 같은 p를 따라간다) ----
+function phaseRowsData(report) {
+  const by = rowsByPhase(report.rows);
+  return by.map(list => list.map(r => ({
+    k: r.k, label: r.label, flag: !!r.flag, status: r.status, value: r.value,
+    unit: r.unit, valueText: fmtValue(r), rangeText: fmtRange(r),
+    say: sayFor(r), sign: signNote(r)
+  })));
+}
+
+function phaseRowHtml(r, bad) {
+  const st = r.status;
+  const cls = st === "ok" ? "ok" : st === "edge" ? "edge" : (st === "low" || st === "high") ? "bad" : "na";
+  const txt = st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : "측정 불가";
+  const vl = valueLine({ k: r.k, value: r.value, unit: r.unit, dec: r.dec, lo: r.lo, hi: r.hi });
+  return "<div class=\"phase-row" + (bad ? " bad" : "") + "\">" +
+    "<div class=\"phase-row-top\"><b>" + escapeHtml(r.label) + "</b><span class=\"tag " + cls + "\">" + txt + "</span></div>" +
+    "<div class=\"phase-vals\">" + escapeHtml(vl) + "</div>" +
+    "<div class=\"phase-say\">" + escapeHtml(sayFor(r)) + "</div></div>";
+}
+
+let shownPhaseSig = "";
+function renderPhaseCard(k, force) {
+  const card = $("phaseCard"), body = $("phaseBody");
+  if (!card || !body || !state.report) return;
+  const ph = Math.max(0, Math.min(6, k | 0));
+  const by = rowsByPhase(state.report.rows);
+  const list = by[ph] || [];
+  const flags = flagCount(list);
+  const sig = [ph, state.stroke, state.candidate, list.map(r => r.k + ":" + (r.flag ? 1 : 0) + ":" + Math.round((r.status === "na" ? -99 : r.value) * 100)).join(",")].join("|");
+  if (!force && sig === shownPhaseSig) return;
+  shownPhaseSig = sig;
+  $("phaseNow").textContent = (ph + 1) + "/7 · " + phaseLabel(ph, state.stroke);
+  const pf = $("phaseFlag");
+  pf.textContent = !list.length ? "지표 없음" : (flags ? "문제 " + flags + "개" : "기준 안");
+  pf.classList.toggle("bad", flags > 0);
+  card.hidden = false;
+  const det = $("phaseDetails");
+  if (flags > 0 && det) det.open = true; // 문제 있는 단계로 오면 그대로 펼친다
+  if (!list.length) {
+    body.innerHTML = "<p class=\"phase-empty\">이 단계에 붙은 지표가 없어요.</p>";
+  } else {
+    body.innerHTML = (flags ? "" : "<div class=\"phase-ok\">이 단계는 기준 안입니다</div>") +
+      list.map(r => phaseRowHtml(r, !!r.flag)).join("");
+  }
+}
+
+function drawView() {
+  if (player) player.render();
+}
+
+// ---- 기록 ----
+function fmtDate(ts) {
+  const d = new Date(ts);
+  const p = n => (n < 10 ? "0" : "") + n;
+  return (d.getMonth() + 1) + "." + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function renderHistory() {
+  const list = listRecords();
+  const el = $("historyList");
+  if (!list.length) {
+    el.innerHTML = "<p class=\"empty\">아직 기록이 없어요. 첫 영상을 분석해 보세요.</p>";
+    $("clearHist").hidden = true;
+    return;
+  }
+  $("clearHist").hidden = false;
+  el.innerHTML = list.slice(0, 20).map(rec => {
+    let topTxt;
+    if (rec.top) {
+      const dec = rec.top.dec === undefined ? (rec.top.unit === "°" ? 0 : 2) : rec.top.dec;
+      const u = rec.top.unit === "°" ? "°" : " 몸통길이";
+      topTxt = "원포인트: " + escapeHtml(rec.top.label) + " (" + fmtVal(rec.top.value, dec) + u + ")";
+    } else topTxt = "원포인트: 기준 범위 안";
+    return "<div class=\"hist-item\">" +
+      "<div class=\"hist-left\"><div class=\"hist-date\">" + fmtDate(rec.ts) + "</div>" +
+      "<div class=\"hist-main\"><b>" + escapeHtml(rec.strokeLabel || rec.stroke) + "</b> · " + (rec.hand === "L" ? "왼손" : "오른손") + "</div>" +
+      "<div class=\"hist-top\">" + topTxt + (rec.adjusted ? " · 보정" : "") +
+      (rec.swingCount > 1 ? " · 스윙 " + rec.swingPick + "/" + rec.swingCount : "") +
+      (rec.detectPct !== undefined && rec.detectPct < 70 ? " · 검출 " + rec.detectPct + "%" : "") + "</div></div>" +
+      "<div class=\"hist-score\">" + rec.score + "</div></div>";
+  }).join("");
+}
+
+function doSave() {
+  if (!state.report) return;
+  const rec = makeRecord();
+  if (state.recordKey) {
+    rec.ts = (function () { try { const old = JSON.parse(localStorage.getItem(state.recordKey)); return old && old.ts ? old.ts : rec.ts; } catch (e) { return rec.ts; } })();
+    updateRecord(state.recordKey, rec);
+  } else {
+    state.recordKey = saveRecord(rec);
+  }
+  $("saveNote").textContent = "저장됨 ✓";
+  renderHistory();
+}
+
+// ---- 이벤트 ----
+function bind() {
+  document.querySelectorAll("#strokeButtons .stroke-btn").forEach(b => {
+    b.addEventListener("click", () => {
+      if (state.busy) return;
+      const s = b.getAttribute("data-stroke");
+      const grp = b.getAttribute("data-group");
+      // 백핸드/발리는 세부 알약을 펼친다(이미 그 그룹이면 고른 세부를 유지)
+      if (grp && strokeGroupOf(state.stroke) === grp) { syncStrokeUI(); return; }
+      selectStroke(s);
+    });
+  });
+  const subBox = $("strokeSub");
+  if (subBox) subBox.addEventListener("click", e => {
+    const b = e.target && e.target.closest ? e.target.closest("button[data-stroke]") : null;
+    if (!b) return;
+    selectStroke(b.getAttribute("data-stroke"));
+  });
+  document.querySelectorAll("#handSeg button").forEach(b => {
+    b.addEventListener("click", () => {
+      if (state.busy) return;
+      const h = b.getAttribute("data-hand");
+      if (h === state.hand) return;
+      state.hand = h; writePref("hand", h); syncHandUI();
+      if (state.frames) {
+        state.impactOverride = null;
+        state.candScores = {};
+        if (recomputeAll({ candidate: null })) {
+          state.recordKey = saveRecord(makeRecord());
+          $("resultSection").hidden = false;
+          renderAll(false); renderHistory();
+        }
+      }
+    });
+  });
+  $("fileInput").addEventListener("change", onFilePicked);
+  $("runBtn").addEventListener("click", runAnalysis);
+  $("preciseToggle").addEventListener("change", syncPreciseUI);
+  $("blockPickBtn").addEventListener("click", () => {
+    try { $("fileInput").click(); } catch (e) { /* ignore */ }
+  });
+  $("pickAllBtn").addEventListener("click", analyzeEach);
+  if ($("refTabStd")) $("refTabStd").addEventListener("click", () => setRefTab("std"));
+  if ($("refTabPexels")) $("refTabPexels").addEventListener("click", () => setRefTab("pexels"));
+
+  const impEl = $("impactSlider");
+  impEl.addEventListener("input", () => {
+    const i = parseInt(impEl.value, 10);
+    if (state.frames && state.frames[i]) $("impactTime").textContent = state.frames[i].t.toFixed(2) + "초";
+  });
+  impEl.addEventListener("change", () => {
+    if (!state.frames) return;
+    const i = parseInt(impEl.value, 10);
+    if (recomputeAll({ impOverride: i === state.analysis.impAuto ? null : i })) renderAll(true);
+  });
+  $("resetImpact").addEventListener("click", () => {
+    if (recomputeAll({ impOverride: null })) renderAll(true);
+  });
+  $("saveBtn").addEventListener("click", doSave);
+  $("clearHist").addEventListener("click", () => {
+    clearRecords(); renderHistory();
+  });
+  $("newBtn").addEventListener("click", () => {
+    invalidateAnalysis();
+    state.file = null; state.video = null;
+    $("fileInput").value = ""; $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "휴대폰 갤러리에서 고르기";
+    $("fileMsg").textContent = ""; $("runBtn").disabled = true;
+    $("resultSection").hidden = true;
+    syncPreciseUI();
+    try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
+  });
+  window.addEventListener("resize", () => {
+    if (state.analysis && !$("resultSection").hidden) drawView();
+  });
+  if (mqWide) {
+    if (mqWide.addEventListener) mqWide.addEventListener("change", syncWide);
+    else if (mqWide.addListener) mqWide.addListener(syncWide);
+  }
+}
+
+async function boot() {
+  syncWide();
+  initPrefs();
+  // 1.4: 실측 표준 모션(사람 몸에서 추출) 로드 — 실패하면 합성 표준으로 물러난다(배지가 합성으로 표시됨)
+  try { await loadMeasuredMotion("./standard_motion.json"); } catch (e) { /* 합성 폴백 */ }
+  player = createPlayer();
+  if (player && player.setPhaseListener) player.setPhaseListener(k => renderPhaseCard(k, false));
+  bind();
+  syncPreciseUI();
+  renderHistory();
+  $("stdBadgeTop").textContent = badgeOf(state.stroke);
+  $("stdBadgeTop").classList.toggle("synth", motionSourceOf(state.stroke) !== "measured");
+  $("limitSynth").textContent = limitOf(state.stroke);
+}
+
+// 자동 검증용 창(화면에는 보이지 않는다). 검증 스크립트가 미리 뽑은 포즈 시계열을 넣어
+// 미디어파이프 없이도 후보·검출률·지터 경로를 확인할 수 있게 한다. 개인 영상·좌표는 앱 자산에 넣지 않는다.
+window.__swingTest = {
+  loadFrames(frames, W, H, opts) {
+    const o = opts || {};
+    const dt = frames.length > 1 ? (frames[1].t - frames[0].t) : 1 / 15;
+    const dur = frames.length ? frames[frames.length - 1].t + dt : 0;
+    state.rawFrames = frames;
+    state.frames = smoothFrames(frames);
+    state.W = W; state.H = H; state.fps = o.fps || Math.round(1 / Math.max(1e-6, dt));
+    state.duration = dur; state.model = o.model || "lite";
+    if (o.stroke && STANDARD[o.stroke]) { state.stroke = o.stroke; syncStrokeUI(); }
+    if (o.hand === "L" || o.hand === "R") { state.hand = o.hand; syncHandUI(); }
+    state.file = { name: o.name || "test.mp4" };
+    state.video = { url: o.videoUrl || "", duration: dur, width: W, height: H };
+    state.impactOverride = null; state.candidate = 0; state.candScores = {};
+    const ok = recomputeAll({ candidate: null });
+    if (ok) {
+      state.recordKey = null;
+      $("resultSection").hidden = false;
+      renderAll(false);
+    }
+    return this.state();
+  },
+  state() {
+    const a = state.analysis;
+    return {
+      stroke: state.stroke, hand: state.hand, model: state.model, fps: state.fps, duration: state.duration,
+      W: state.W, H: state.H, blocked: $("detectBlock").hidden === false,
+      fileDur: state.video ? state.video.duration : null, fileW: state.video ? state.video.width : null,
+      fileH: state.video ? state.video.height : null, precise: state.precise,
+      detection: state.detection, candidates: state.candidates, candidate: state.candidate,
+      candScores: state.candScores,
+      imp: a ? a.imp : null, impAuto: a ? a.impAuto : null, tImpact: a ? a.tImpact : null,
+      confidence: a ? a.confidence : null, score: state.report ? state.report.score : null,
+      frames: state.frames ? state.frames.length : 0, rawFrames: state.rawFrames ? state.rawFrames.length : 0
+    };
+  },
+  values: () => state.values,
+  specs: (stroke) => (STANDARD[stroke] || {}).specs,
+  smoothFrames: (frames) => smoothFrames(frames),
+  preciseEstimate: (dur) => preciseEstimate(dur),
+  analyzeEach: () => analyzeEach(),
+  selectCandidate: (k) => selectCandidate(k),
+  metricPhase: (k) => phaseOfMetric(k),
+  phaseState: () => {
+    const q = sel => document.querySelector(sel);
+    const rows = state.report ? state.report.rows : [];
+    const by = rowsByPhase(rows);
+    return {
+      now: q("#phaseNow") ? q("#phaseNow").textContent : "",
+      flag: q("#phaseFlag") ? q("#phaseFlag").textContent : "",
+      open: q("#phaseDetails") ? q("#phaseDetails").open : null,
+      okLine: q("#phaseBody .phase-ok") ? q("#phaseBody .phase-ok").textContent : "",
+      rows: Array.from(document.querySelectorAll("#phaseBody .phase-row")).map(d => ({
+        label: d.querySelector("b") ? d.querySelector("b").textContent : "",
+        tag: d.querySelector(".tag") ? d.querySelector(".tag").textContent : "",
+        vals: d.querySelector(".phase-vals") ? d.querySelector(".phase-vals").textContent : "",
+        say: d.querySelector(".phase-say") ? d.querySelector(".phase-say").textContent : "",
+        bad: d.classList.contains("bad")
+      })),
+      badges: Array.from(document.querySelectorAll("#phaseChips .cmp-chip")).map(b => ({
+        k: parseInt(b.getAttribute("data-k"), 10),
+        n: b.querySelector(".chip-flag") ? parseInt(b.querySelector(".chip-flag").textContent, 10) : 0,
+        ok: !!b.querySelector(".chip-ok"),
+        title: b.getAttribute("title") || ""
+      })),
+      perPhase: by.map((list, k) => ({ k: k, keys: list.map(r => r.k), labels: list.map(r => r.label), flags: list.filter(r => r.flag).length })),
+      totalFlags: rows.filter(r => r.flag).length
+    };
+  }
+};
+
+function bootFailed(e) {
+  // 부팅 실패도 조용히 죽지 않는다
+  const el = document.getElementById("bootError");
+  if (el) { el.hidden = false; el.querySelector("pre").textContent = String(e && e.stack ? e.stack : e); }
+}
+try {
+  const r = boot();
+  if (r && typeof r.catch === "function") r.catch(bootFailed);
+} catch (e) { bootFailed(e); throw e; }

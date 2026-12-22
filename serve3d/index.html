@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>테니스 3D 표준 7종 — 서브 v4.2 · 포핸드 · 투핸드 백 · 원핸드 백 · 발리 2종 · 스매시 v2.3 · C² 연속 스플라인 · 180° 셔터 모션블러</title>
+<script>try{var q=new URLSearchParams(location.search);if(q.get("embed")){document.documentElement.classList.add("embed");if(q.get("bg")==="clear")document.documentElement.classList.add("embed-clear");}}catch(e){}</script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="gl"></canvas>
+  <canvas id="shutter2d" aria-hidden="true"></canvas>
+  <div id="vignette"></div>
+
+  <!-- 3D 관절 좌표를 화면에 투영해 따라가는 하이라이트 그래픽 -->
+  <svg id="overlaySvg" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+        <feGaussianBlur stdDeviation="3.2" result="b"/>
+        <feMerge>
+          <feMergeNode in="b"/>
+          <feMergeNode in="b"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+      <filter id="glowStrong" x="-100%" y="-100%" width="300%" height="300%">
+        <feGaussianBlur stdDeviation="5.5" result="b"/>
+        <feMerge>
+          <feMergeNode in="b"/>
+          <feMergeNode in="b"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+      <radialGradient id="sunFill" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#f6ffb0" stop-opacity="0.95"/>
+        <stop offset="45%" stop-color="#ccff00" stop-opacity="0.55"/>
+        <stop offset="100%" stop-color="#ccff00" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <g id="ovLines"></g>
+    <g id="ovRings"></g>
+    <g id="ovCall"></g>
+  </svg>
+  <div id="labels" aria-hidden="true"></div>
+
+  <!-- 7종 스윙 전환 바 (오프라인 한 페이지 · 로드 후 즉시 전환) -->
+  <nav id="strokes" role="tablist" aria-label="표준 3D 스윙 선택 (7종)"></nav>
+
+  <!-- 단계 HUD (번호 배지 + 큰 영문 단계명 + 한 줄 설명 + 진행 점) -->
+  <header id="hud">
+    <div id="kicker"><span class="kdot"></span><span id="kickerText">서브 v4.2 · C² CONTINUOUS · 180° SHUTTER</span></div>
+    <div id="stageRow">
+      <span id="badge">1</span>
+      <h1 id="stageTitle">TOSS</h1>
+      <span id="stageKo" aria-hidden="true"></span>
+    </div>
+    <p id="stageDesc">스윙을 불러오는 중…</p>
+    <div id="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+  </header>
+
+  <nav id="angles" aria-label="시점 프리셋">
+    <button type="button" data-preset="side" class="on">측면 <small>0°</small></button>
+    <button type="button" data-preset="diag">대각 <small>45°</small></button>
+    <button type="button" data-preset="front">정면 <small>90°</small></button>
+    <button type="button" data-preset="back">후면 <small>180°</small></button>
+  </nav>
+
+  <footer id="dock">
+    <div id="chips" role="tablist" aria-label="단계 점프"></div>
+    <div id="transport">
+      <button type="button" id="playBtn" aria-label="재생/일시정지">▶</button>
+      <div id="speeds" role="group" aria-label="재생 속도 (배속)">
+        <button type="button" data-speed="0.15">0.15×</button>
+        <button type="button" data-speed="0.25">0.25×</button>
+        <button type="button" data-speed="0.5">0.5×</button>
+        <button type="button" data-speed="1">1.0×</button>
+      </div>
+      <button type="button" id="slowmoBtn" aria-pressed="false" title="드롭 → 임팩트 구간을 0.08× 슬로모션으로 재생 (fh 60 ms · bh1 50 ms · bh2 40 ms · serve drop→contact)" aria-label="0.08× 임팩트 슬로모션">0.08× 임팩트</button>
+      <button type="button" id="shutterBtn" class="on" title="180° 셔터 모션블러 (배속에 따라 자동: 0.15×·0.25× 선명 → 0.5× 4× → 1.0× 14× 서브프레임 블렌드)" aria-label="셔터 모션블러">◉ 180°</button>
+      <input id="scrub" type="range" min="0" max="2200" step="0.01" value="0" aria-label="스크러버 (0.01 ms 서브프레임)">
+      <span id="timeRead">0.00000 s</span>
+    </div>
+    <div id="hint">드래그로 360° 회전 <span class="sep">·</span> 시점 프리셋 4종 <span class="sep">·</span> 배속 0.15–1.0× (1.0× = 180° 셔터 블러 자동) <span class="sep">·</span> 0.01 ms 서브프레임 스크럽 (Shift+←/→ 1 ms)</div>
+  </footer>
+
+  <div id="cleanBadge" aria-hidden="true"></div>
+  <div id="loading"><span class="spin"></span><span id="loadingText">3D 모델 불러오는 중…</span></div>
+  <div id="credit">Body: CC0 53-bone rig · Motion: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.2 + 포핸드·투핸드 백·원핸드 백·포핸드 발리·백핸드 발리·스매시 v2.3 · C² natural cubic spline live · 180° shutter motion blur · three.js r164 · 오프라인</div>
+</div>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

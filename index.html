@@ -1,0 +1,903 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>스윙 체크</title>
+<link rel="stylesheet" href="./style.css">
+<!-- PWA -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SwingCheck">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+</head>
+<body>
+<div class="app">
+  <section id="homeView" class="home-view" role="tabpanel" aria-labelledby="bt-home">
+    <header class="hero">
+    <div class="hero-top">
+      <div class="ball" aria-hidden="true"></div>
+      <div>
+        <h1>스윙 체크</h1>
+        <p class="tagline">표준 3D와 내 스윙, 나란히 놓고 한 가지만 고칩니다.</p>
+      </div>
+    </div>
+    <div class="hero-badges">
+      <span class="pill synth" id="stdBadgeTop">표준 3D</span>
+      <span class="pill privacy">🔒 영상은 기기 밖으로 나가지 않아요</span>
+    </div>
+  </header>
+    <section class="card home-hero" id="homeHeroCard">
+      <div id="homeEmpty">
+        <p class="home-kicker">🎯 오늘의 원포인트</p>
+        <h2 class="home-headline">먼저 샘플 서브 스윙으로 확인해 보세요</h2>
+        <button type="button" class="primary home-sample-btn" id="homeSampleBtn">샘플로 먼저 보기 ▶</button>
+        <p class="home-sub">내 영상 없이 3초면 됩니다</p>
+        <button type="button" class="ghost home-upload-btn" id="homeUploadBtn">내 영상 분석</button>
+      </div>
+      <div id="homeReturn" hidden>
+        <p class="home-kicker">🎯 최근 분석</p>
+        <h2 class="home-headline" id="homeRecentTitle">–</h2>
+        <p class="home-sub" id="homeRecentSub"></p>
+        <div class="home-actions">
+          <button type="button" class="primary" id="homeAgainBtn">다시 비교하기</button>
+          <button type="button" class="ghost" id="homeNewBtn">새 영상 분석</button>
+        </div>
+      </div>
+    </section>
+    <div class="home-mini-grid">
+      <button type="button" class="card home-mini" id="homeCourtCard" aria-label="이번 주 코트"></button>
+      <button type="button" class="card home-mini" id="homeCoachCard" aria-label="레슨·코치"></button>
+    </div>
+    <p class="home-foot tiny">🔒 영상과 기록은 기기 밖으로 나가지 않아요 · 오프라인 동작</p>
+  </section>
+
+  <section id="analyzeView" class="analyze-view" role="tabpanel" aria-labelledby="bt-analyze" hidden>
+    <div class="an-seg" role="tablist" aria-label="분석 종류">
+      <button type="button" role="tab" id="anTab-swing" aria-controls="swingMain" aria-selected="true">스윙</button>
+      <button type="button" role="tab" id="anTab-match" aria-controls="matchView" aria-selected="false">경기</button>
+    </div>
+    <main id="swingMain">
+    <section class="card std3d-card" id="std3dCard">
+      <div class="card-head">
+        <h2>표준 3D 7종 <span class="pill synth">서브 v4.2 · 스윙 6종 v2.3</span></h2>
+      </div>
+      <p class="note">실측 광학 모캡(Tennis-MoCap, CC BY-SA 3.0 · 100Hz) 오프라인 7종 뷰어 — 서브 v4.2 + 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.3 · C² 연속 스플라인 · 180° 셔터 모션블러 · 0.15×/0.25×/0.5×/1.0× 배속 · 4~5단계 점프 · 측면 0°/대각 45°/정면 90°/후면 180° + 360° 회전 · 라켓 6DoF.</p>
+      <button type="button" class="primary std3d-open-btn" id="std3dOpenBtn">7종 3D 표준 뷰어 열기 ▶</button>
+      <p class="tiny">내 영상 없이도 서브와 6개 스윙 표준 동작을 먼저 볼 수 있어요 · 오프라인 재생 · 서브 v4.2(441 노트 @200Hz) + 스윙 v2.3(스윙별 399 노트 @200Hz) C² 연속 스플라인.</p>
+    </section>
+
+    <section class="card" id="setupCard">
+      <div class="step"><span class="num">1</span><h2>어떤 스윙인가요?</h2></div>
+      <div class="strokes strokes5" id="strokeButtons" role="group" aria-label="스윙 종류 (7종)">
+        <button type="button" class="stroke-btn" data-stroke="fh" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↗</span><span>포핸드</span></button>
+        <button type="button" class="stroke-btn" data-stroke="bh2" data-group="backhand" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↖</span><span>백핸드</span></button>
+        <button type="button" class="stroke-btn" data-stroke="serve" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↑</span><span>서브</span></button>
+        <button type="button" class="stroke-btn" data-stroke="fhv" data-group="volley" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">✋</span><span>발리</span></button>
+        <button type="button" class="stroke-btn stroke-btn-smash" data-stroke="sm" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">💥</span><span>스매시</span></button>
+      </div>
+      <div class="stroke-sub" id="strokeSub" role="group" aria-label="세부 동작 선택" hidden></div>
+      <div class="hand-row">
+        <span class="mini-label">잡는 손</span>
+        <div class="seg" id="handSeg" role="group" aria-label="잡는 손">
+          <button type="button" data-hand="R" class="on" aria-pressed="true">오른손</button>
+          <button type="button" data-hand="L" aria-pressed="false">왼손</button>
+        </div>
+        <span class="now-stroke">지금 선택: <b id="strokeNow">포핸드</b></span>
+      </div>
+
+      <div class="step second"><span class="num">2</span><h2>영상을 올려 주세요</h2></div>
+      <ul class="guide-mini" id="guideMini">
+        <li>몸이 화면 세로 40% 이상</li>
+        <li>거리 3~5m · 측면 45°</li>
+        <li>한 클립에 스윙 1개 · 10초 이내</li>
+      </ul>
+      <div class="tips">
+        <span>정면 또는 측면</span>
+        <span>10초 이내</span>
+        <span>전신이 화면에</span>
+      </div>
+      <label class="file-drop" for="fileInput" id="fileDrop">
+        <input type="file" id="fileInput" accept="video/*">
+        <span class="file-icon" aria-hidden="true">🎾</span>
+        <span class="file-text" id="fileText">영상 선택</span>
+        <span class="file-sub" id="fileSub">휴대폰 갤러리에서 고르기</span>
+      </label>
+      <div class="msg" id="fileMsg" aria-live="polite"></div>
+      <label class="precise-row" for="preciseToggle">
+        <input type="checkbox" id="preciseToggle">
+        <span class="precise-text"><b>정밀 모드</b> <span class="tiny">30fps · 풀 모델 — 시간이 더 걸려요</span></span>
+      </label>
+      <p class="precise-est" id="preciseEst" hidden></p>
+      <button type="button" class="primary" id="runBtn" disabled>분석 시작</button>
+      <div class="progress" id="progressWrap" hidden>
+        <div class="bar"><i id="progressBar"></i></div>
+        <div class="progress-text" id="progressText"></div>
+      </div>
+      <p class="tiny">모델이 이 페이지 안에 들어 있어 인터넷 없이 동작해요. 분석 중에는 화면을 켜 둔 채 기다려 주세요.</p>
+    </section>
+
+    <section class="card error-card" id="errorCard" hidden>
+      <h2 id="errorTitle">분석 모델을 불러오지 못했어요</h2>
+      <pre id="errorText"></pre>
+      <a class="ghost-link" id="errorPrompt" href="prompt:스윙 체크에서 모델 로드가 실패했어. 사유: 화면에 표시된 오류 메시지를 확인해 줘.">이 오류 그대로 보내기</a>
+      <p class="tiny">버튼을 누르면 오류 내용이 담긴 메시지를 보낼 수 있어요. 사유를 그대로 남겨 주세요.</p>
+    </section>
+
+    <section class="card detect-card" id="detectBlock" hidden>
+      <h2>이 영상은 자세를 읽지 못했어요</h2>
+      <div class="detect-big" id="blockPct">자세 검출 –</div>
+      <p class="detect-lead" id="blockLead"></p>
+      <ul class="detect-list" id="blockList"></ul>
+      <p class="guide-tip" id="blockGuideTip">💡 다시 찍을 때: 폰을 가슴 높이에 고정하고 3~5m · 측면 45°에서 전신과 라켓이 화면 세로 40% 이상 차게.</p>
+      <div class="detect-actions">
+        <button type="button" class="ghost" id="blockPickBtn">다른 영상 고르기</button>
+      </div>
+    </section>
+
+    <section id="resultSection" class="result-col" hidden>
+      <div class="scorecard">
+        <div class="score-pills">
+          <span class="pill light" id="strokeBadge">–</span>
+          <span class="pill synth" id="stdBadge">표준 3D</span>
+          <span class="pill detect-pill" id="detectPill">자세 검출 –</span>
+        </div>
+        <div class="score-row">
+          <div class="score-num" id="scoreNum">–</div>
+          <div class="score-meta">
+            <div class="score-grade" id="scoreGrade">–</div>
+            <div class="score-sub" id="scoreSub"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card detect-card" id="detectWarn" hidden>
+        <h2 id="detectWarnTitle">자세 검출이 낮아요</h2>
+        <p class="detect-lead" id="detectWarnLead"></p>
+        <ul class="detect-list" id="detectWarnList"></ul>
+        <p class="guide-tip" id="detectGuideTip">💡 다시 찍을 때: 폰을 가슴 높이에 고정하고 3~5m · 측면 45°에서 전신과 라켓이 화면 세로 40% 이상 차게.</p>
+        <p class="tiny">검출률이 낮으면 점수보다 촬영을 먼저 고치는 게 좋아요. 지금 결과도 참고용으로는 볼 수 있어요.</p>
+      </div>
+
+      <!-- 3.4: 원포인트 레슨을 점수판 바로 아래(최상단)로 — 첫 화면에서 "오늘의 연습"까지 보이게. 스윙 후보 카드는 그 아래(1개면 숨김) -->
+      <div class="card lesson" id="lessonCard">
+        <div class="lesson-kicker">원포인트 레슨</div>
+        <h2 id="lessonHeadline">–</h2>
+        <div class="lesson-value" id="lessonValue"></div>
+        <div class="lesson-why" id="lessonWhy"></div>
+        <div class="drills-title">오늘의 연습</div>
+        <ol class="drills" id="drillList"></ol>
+      </div>
+
+      <div class="card pick-card" id="pickCard" hidden>
+        <div class="card-head">
+          <h2>스윙 후보 <span class="pick-count" id="pickCount"></span></h2>
+          <button type="button" class="chip-btn" id="pickAllBtn">각각 분석</button>
+        </div>
+        <div class="pick-list" id="pickList" role="group" aria-label="스윙 후보"></div>
+        <p class="note" id="pickNote"></p>
+      </div>
+
+      <div class="card cmp-card" id="playerCard" data-mode="side">
+        <div class="card-head">
+          <h2>표준 vs 내 스윙</h2>
+          <div class="cmp-head-tools">
+            <button type="button" class="chip-btn" id="cmpGuideBtn" aria-pressed="false" title="보조선 켜기">보조선</button>
+            <a class="chip-btn fb-btn" id="fbReportBtn" href="https://github.com/choikg9968/swingcheck/issues/new" target="_blank" rel="noopener" title="수치나 3D 동작이 실제와 다르면 알려 주세요">안 맞아요 · 제보</a>
+          </div>
+        </div>
+        <div class="cmp-modes" id="cmpMode" role="group" aria-label="보기 방식">
+          <button type="button" data-mode="me" aria-pressed="false">내 영상</button>
+          <button type="button" data-mode="std" aria-pressed="false">표준</button>
+          <button type="button" data-mode="side" class="on" aria-pressed="true">나란히</button>
+          <button type="button" data-mode="overlay" aria-pressed="false">겹쳐 보기</button>
+        </div>
+        <div class="cmp-ovbar" id="cmpOvBar" hidden>
+          <div class="cmp-ovrow">
+            <span class="mini-label">겹침 농도</span>
+            <input type="range" id="cmpOvOpacity" min="15" max="100" step="5" value="65" aria-label="겹쳐 보기: 표준 3D 농도">
+            <span class="cmp-ov-val" id="cmpOvVal">65%</span>
+          </div>
+          <!-- 3.3: 겹쳐 보기 자동 정렬 — 좌우 반전 · 자동 맞춤 · 크기/위치 미세 조정 -->
+          <div class="cmp-ovrow cmp-align-tools">
+            <button type="button" class="cmp-tool" id="cmpAutoAlign" title="선수 박스에 다시 맞추기">자동 맞춤</button>
+            <button type="button" class="cmp-tool" id="cmpMirror" aria-pressed="false" title="표준 3D 좌우 반전">좌우 반전</button>
+            <button type="button" class="cmp-tool" id="cmpResetAlign" title="크기·위치 초기화">초기화</button>
+          </div>
+          <div class="cmp-ovrow cmp-nudgerow">
+            <span class="mini-label">크기</span>
+            <input type="range" id="cmpScale" min="-40" max="40" step="2" value="0" aria-label="표준 3D 크기 미세 조정">
+            <span class="cmp-ov-val" id="cmpScaleVal">100%</span>
+          </div>
+          <div class="cmp-ovrow cmp-nudgerow">
+            <span class="mini-label">위치</span>
+            <input type="range" id="cmpShiftX" min="-30" max="30" step="1" value="0" aria-label="표준 3D 좌우 위치 미세 조정">
+            <input type="range" id="cmpShiftY" min="-30" max="30" step="1" value="0" aria-label="표준 3D 상하 위치 미세 조정">
+          </div>
+        </div>
+        <div class="cmp-grid" id="cmpGrid">
+          <figure class="cmp-pane me">
+            <figcaption>내 영상 <span class="cmp-dot me" aria-hidden="true"></span></figcaption>
+            <div class="cmp-box" id="meBox">
+              <video id="cmpVideo" playsinline muted preload="auto"></video>
+              <canvas id="cmpOverlay" aria-hidden="true"></canvas>
+              <span class="cmp-tag" id="meTag"></span>
+              <span class="cmp-warn" id="cmpUpperWarn" hidden>상체 검출 불안정 · 밝은 배경 권장</span>
+            </div>
+          </figure>
+          <figure class="cmp-pane std">
+            <figcaption>표준 3D <span class="cmp-dot std" aria-hidden="true"></span><span class="cmp-std-label" id="std3dLabel"></span></figcaption>
+            <div class="cmp-box" id="stdBox">
+              <iframe id="cmp3dFrame" class="cmp3d-frame" title="표준 3D 7종 뷰어 — 현재 스윙 (Tennis-MoCap 100Hz · 오프라인)" loading="lazy"></iframe>
+            </div>
+          </figure>
+        </div>
+        <div class="cmp-transport">
+          <button type="button" class="cmp-btn play" id="cmpPlay" aria-label="재생" aria-pressed="false">▶</button>
+          <button type="button" class="cmp-btn" id="cmpPrev" aria-label="이전 프레임">‹</button>
+          <button type="button" class="cmp-btn" id="cmpNext" aria-label="다음 프레임">›</button>
+          <div class="seg cmp-rate" id="cmpRate" role="group" aria-label="배속">
+            <button type="button" data-rate="0.25" aria-pressed="false">0.25x</button>
+            <button type="button" data-rate="0.5" aria-pressed="false">0.5x</button>
+            <button type="button" data-rate="1" class="on" aria-pressed="true">1x</button>
+          </div>
+        </div>
+        <div class="cmp-timeline">
+          <input type="range" id="cmpSlider" min="0" max="1000" step="1" value="0" aria-label="스윙 진행률">
+          <div class="cmp-ticks" id="cmpTicks" aria-hidden="true"></div>
+        </div>
+        <div class="cmp-phase"><span id="cmpPhaseName">1/7 · 준비 · 0.00초</span><span class="cmp-pct" id="cmpReadout">0%</span></div>
+        <p class="cmp-note" id="cmpNote"></p>
+        <div class="cmp-chips" id="phaseChips" role="group" aria-label="7단계"></div>
+        <!-- 3.3: 7줄 설명 문단 → 한 줄 안내 + 접는 도움말 -->
+        <p class="cmp-help-line" id="cmpHelpLine">진행률 p로 두 화면이 함께 움직여요 · 3D는 끌어서 회전</p>
+        <details class="cmp-help">
+          <summary>도움말</summary>
+          <p class="tiny">두 화면은 스윙 진행률 p로 묶여 있어요. 어느 보기에서든 같은 국면에서 움직이고, 단계 칩을 누르면 두 화면이 함께 그 국면의 시작으로 갑니다. 표준 3D는 <b>표준 3D 7종 뷰어</b>(Tennis-MoCap 실측 모캡 · 서브 v4.2 · 스윙 v2.3)를 지금 고른 스윙에 맞춰 그대로 재생합니다 — <b>3D 화면을 손가락으로 끌면 시점이 돌아갑니다</b>. 내 영상은 기본으로 깨끗한 원본만 보여 주고, <b>보조선</b>을 누르면 얇은 관절 선·점만 얹습니다(상체가 불안정하면 그 부분은 그리지 않아요). <b>겹쳐 보기</b>는 선수에 맞춰 자동 정렬되고, 좌우 반전·크기·위치를 직접 맞출 수 있어요.</p>
+        </details>
+        <p class="conf low" id="cmpConf" hidden></p>
+      </div>
+
+      <details class="card details" id="refCard" hidden>
+        <summary>표준 모션 · 참고 영상 <span class="tiny" id="refTitle"></span></summary>
+        <div class="ref-body">
+          <div class="ref-tabs" id="refTabs" role="tablist" aria-label="영상 선택">
+            <button type="button" class="ref-tab on" id="refTabStd" role="tab" aria-selected="true" aria-controls="refPaneStd">표준 모션(우리 것)</button>
+            <button type="button" class="ref-tab" id="refTabPexels" role="tab" aria-selected="false" aria-controls="refPanePexels">참고 영상(Pexels)</button>
+          </div>
+          <div class="ref-pane" id="refPaneStd" role="tabpanel" aria-labelledby="refTabStd">
+            <video id="stdVideo" controls playsinline muted preload="metadata"></video>
+            <p class="note" id="stdVideoNote">우리 3D 표준 모델(실측 서브 모션)을 중성 회색 배경에 그대로 렌더한 영상입니다 — 글자·자막 없음.</p>
+          </div>
+          <div class="ref-pane" id="refPanePexels" role="tabpanel" aria-labelledby="refTabPexels" hidden>
+            <video id="refVideo" controls playsinline muted preload="metadata"></video>
+            <p class="note" id="refCredit"></p>
+            <p class="tiny">표준 3D 자세를 뽑아 낸 원본 클립을 잘라 넣었습니다(무음·오프라인 재생). 선수 개인차와 촬영 각도가 있으니 자세의 방향을 볼 때 참고하세요.</p>
+          </div>
+        </div>
+      </details>
+
+      <div class="card phase-card" id="phaseCard" hidden>
+        <details id="phaseDetails" open>
+          <summary>
+            <span class="phase-title">이 단계 점검</span>
+            <span class="phase-now" id="phaseNow">1/7 · 준비</span>
+            <span class="phase-flag" id="phaseFlag">문제 0</span>
+          </summary>
+          <div class="phase-body" id="phaseBody"></div>
+        </details>
+      </div>
+
+      <div class="card" id="adjustCard">
+        <h2>임팩트 시점</h2>
+        <div class="conf" id="confBadge"></div>
+        <div class="impact-row">
+          <span class="impact-time" id="impactTime">–</span>
+          <span class="note" id="impactAutoNote"></span>
+        </div>
+        <input type="range" id="impactSlider" min="0" max="100" step="1" aria-label="임팩트 시점 보정">
+        <p class="note" id="impactHint"></p>
+        <button type="button" class="ghost small" id="resetImpact" hidden>자동 검출로 되돌리기</button>
+      </div>
+
+      <!-- 3.4: 전체 비교 — 기본 펼침(open). 열: 지표 | 나 | 표준 | 차이(Δ) | 판정 -->
+      <details class="card details" id="detailBox" open>
+        <summary>전체 비교 <span id="detailCount"></span></summary>
+        <div class="table-wrap">
+          <table class="metrics" id="metricsTable"></table>
+        </div>
+        <p class="note">표준 = 기준 범위의 중앙값, 차이(Δ) = 나 − 표준. 판정은 한 함수에서만 계산해요. 기준 범위를 범위 폭의 15% 넘게 벗어난 지표만 '낮음/높음'으로 표시합니다(그 안의 근소한 차이는 '경계').</p>
+      </details>
+
+      <div class="limits">
+        <p>• <span id="limitSynth">합성 표준 모델이므로 개인 신체 조건 차이를 반영하지 않습니다.</span></p>
+        <p id="creditLine" hidden>• <span id="creditText"></span></p>
+        <p>• 단일 폰 카메라·마커리스 추정이라 절대 각도에는 오차가 있어요. 그랜드슬램 영상에서 마커리스(BOLT6)와 Vicon을 동시 검증한 연구에서 관절 위치 오차가 평균 42mm(트로피 자세 48mm), 파형 유사도 CMC 0.95~1.00이었고 <b>절대값은 서로 대체할 수 없다</b>고 보고했습니다(Boey, Girard, Lee, Elliott &amp; Reid 2026, J Biomech Open). 그래서 절대 각도보다 <b>변화·좌우 비교</b> 위주로 해석해 주세요. 마커리스 시스템의 체계적 편향과 움직임 패턴 추적 신뢰성은 Valle, Cochrane-Snyman &amp; Aguinaldo 2025(Theia3D 타당도)도 같은 방향으로 보고했습니다.</p>
+        <p>• 이 점수는 교재 기준 범위와의 거리를 요약한 참고값이며, 코치의 진단을 대신하지 않습니다.</p>
+      </div>
+
+      <div class="result-actions">
+        <button type="button" class="primary" id="saveBtn">이 결과 기록에 저장</button>
+        <button type="button" class="ghost" id="newBtn">새 영상 분석</button>
+        <span class="save-note" id="saveNote" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section class="card" id="historyCard">
+      <div class="card-head">
+        <h2>최근 기록</h2>
+        <button type="button" class="ghost small" id="clearHist" hidden>기록 지우기</button>
+      </div>
+      <div id="historyList"></div>
+    </section>
+
+    <details class="card details" id="aboutCard">
+      <summary>정보 · 라이선스 <span class="tiny">(3D 모델·엔진·텍스처·참고 영상 출처)</span></summary>
+      <div class="about-body">
+        <p><b>3D 인체 모델</b> — Innerscene 3D Parts Library의 <i>Human base mesh with editable 53-bone rig</i>(human-base-rigged.glb, 2026). MakeHuman/MPFB 공개 도메인 신체·리그를 바탕으로 만든 모델로, <b>CC0 1.0(퍼블릭 도메인)</b>입니다. 상업적 사용·수정·재배포가 자유롭고 출처 표기 의무는 없지만 투명성을 위해 적어 둡니다.</p>
+        <p><b>3D 엔진</b> — three.js r164, MIT License (Copyright © 2010-2024 three.js authors). GLTFLoader·SkeletonUtils·BufferGeometryUtils도 같은 라이선스입니다. CDN을 쓰지 않고 앱 안에 넣어 두어 <b>인터넷 없이</b> 동작합니다.</p>
+        <p><b>표준 3D 7종 (서브 v4.2 + 6개 스윙 v2.3 · 실측 광학 모캡)</b> — 앱의 3D 표준 뷰어(<code>serve3d/</code>, 홈 샘플과 분석 › 스윙)는 <b>Tennis-MoCap</b>(jdpulgarin/Tennis-MoCap, Universidad Autónoma de Occidente · Universidad de Caldas, Pulgarin-Giraldo J.D. et al. 2017)의 OptiTrack Flex V100 적외선 광학 모캡 <b>100Hz BVH</b> 데이터를 CC0 human.glb 53본 리그로 리타게팅한 <b>7종</b> 모션입니다: 서브 v4.2(441 노트 @200Hz · C² 연속 스플라인 · 2.2초 · 라켓 6DoF)와 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.3(스윙별 399 노트 @200Hz · C² 연속 스플라인 · 1.99초). 라이선스는 <b>CC BY-SA 3.0</b>이며, 선수 실명은 표기하지 않았습니다. 출처: Pulgarin-Giraldo J.D., Alvarez-Meza A.M., Melo-Betancourt L.G., Ramos-Bermudez S., Castellanos-Dominguez G. <i>A Similarity Indicator for Differentiating Kinematic Performance Between Qualified Tennis Players.</i> LNCS 10125, pp. 309–317 (2017). doi:10.1007/978-3-319-52277-7_38</p>
+        <p><b>텍스처</b> — 옷감 이미지는 이 앱을 위해 AI로 새로 생성한 것이고(실존 인물·브랜드 아님), 메시의 UV에 3D 위치 기준으로 투영해 구웠습니다. 얼굴은 AI 얼굴 사진을 그대로 붙이면 UV가 맞지 않아 어긋나서, 피부색만 AI 이미지에서 가져오고 눈·눈썹·입은 중립적인 단순 형태로 직접 그렸습니다. 모든 텍스처는 앱 자체 생성물이라 별도 라이선스 제약이 없습니다.</p>
+        <p><b>자세·기준값</b> — 표준 자세는 두 가지입니다. <b>실측 표준</b>(서브)은 Pexels 무료 스톡 영상을 우리 포즈 엔진(MediaPipe Pose, 3D world)으로 읽어 그 사람의 실제 관절 궤적을 그대로 쓴 것이고, <b>합성 표준</b>(포핸드·백핸드·발리)은 교재·문헌의 일반 코칭 기준값에서 계산해 만든 모델입니다. 어느 쪽도 특정 유명 선수의 데이터가 아니며, 지표 표의 '근거' 칸에 연구별 값과 연도를 적었습니다(2024 메타분석 우선, 2003 연구는 연도를 밝혀 보조로만). 실측 서브 모션은 25fps 원본 76프레임을 0.025초 간격 121프레임으로 보간해 저장했습니다(1.5).</p>
+        <p><b>표준 모션 영상(우리 것)</b> — 앱의 3D 표준 모델(위 CC0 인체 모델 + 실측 서브 모션)을 중성 회색 배경 위에 그대로 렌더한 영상입니다. 글자·자막·로고가 없고, 다른 채널이나 다른 서비스의 화면·캐릭터를 쓰지 않았습니다. 참고 영상 패널의 기본 탭에서 볼 수 있습니다.</p>
+        <p><b>참고 영상·표준 모션 출처</b> — 모두 Pexels의 무료 스톡 영상이며 <b>Pexels License</b>(상업적 사용 허용, 표기 의무 없음. 원본을 그대로 재판매하는 것만 금지)를 따릅니다. 앱에는 표준 자세를 뽑아 낸 구간만 720p·무음으로 잘라 넣었습니다.<br>
+        · 서브 — “A Tennis Player Serving From The Baseline” · Antoni Shkraba · 영상 10.6~14.7초<br>
+        촬영자는 익명의 일반 플레이어이며, 영상은 표준 자세 제작과 앱 내 참고 재생 목적으로만 사용합니다.</p>
+        <p class="tiny">영상과 자세 좌표는 기기 밖으로 나가지 않습니다.</p>
+      </div>
+    </details>
+
+    <section class="card error-card" id="bootError" hidden>
+      <h2>화면을 여는 중 오류가 났어요</h2>
+      <pre></pre>
+    </section>
+  </main>
+    <footer class="footer" id="appFooter">
+    <span>스윙 체크</span>
+    <span>영상은 서버로 전송되지 않고 기록은 이 기기에만 저장돼요.</span>
+  </footer>
+    <!-- MATCH_VIEW_START -->
+  <section id="matchView" class="match-view" role="tabpanel" aria-labelledby="anTab-match" hidden>
+    <div class="mt-head">
+      <h2>경기 분석</h2>
+      <p class="mt-badge" id="mtBadge">단일 카메라 기준 · 본인 발 위치·움직임 분석(공/상대 자동 판정 제외)</p>
+      <p class="mt-lead">긴 경기 영상에서 필요한 구간만 골라 분석해요. 랠리 후보를 탭하면 코트 4점 없이 바로 화면 기준(%)으로 분석되고, 원하면 코트 네 모서리를 찍어 실제 거리(m)로 다시 계산할 수 있어요. 영상은 기기 밖으로 나가지 않아요.</p>
+      <div class="mt-head-actions">
+        <button type="button" class="ghost small mt-guide-btn" id="mtTacGuideBtn">📖 전술 가이드 (상황별 8종)</button>
+        <span class="tiny">영상 없어도 상황별 정석 교과서를 펼쳐 볼 수 있어요</span>
+      </div>
+    </div>
+
+    <section class="card" id="mtUploadCard">
+      <div class="step"><span class="num">1</span><h2>경기 영상 올리기</h2></div>
+      <label class="file-drop" for="mtFileInput" id="mtFileDrop">
+        <input type="file" id="mtFileInput" accept="video/*">
+        <span class="file-icon" aria-hidden="true">🎾</span>
+        <span class="file-text" id="mtFileText">영상 선택</span>
+        <span class="file-sub" id="mtFileSub">10초~20분 경기 영상 · 기기 안에서만 처리</span>
+      </label>
+      <div class="msg" id="mtFileMsg" aria-live="polite"></div>
+      <div class="msg diag" id="mtDiag" aria-live="polite" hidden></div>
+      <button type="button" class="primary" id="mtScanBtn" disabled>1단계 · 빠른 스캔 (랠리 구간 찾기)</button>
+      <div class="progress" id="mtScanProg" hidden>
+        <div class="bar"><i id="mtScanBar"></i></div>
+        <div class="progress-text" id="mtScanText"></div>
+        <button type="button" class="ghost small" id="mtScanCancel">스캔 취소</button>
+      </div>
+      <p class="tiny">1단계는 작은 해상도·저fps로 전체를 훑어 움직임이 많은 구간만 찾습니다(예상 <span id="mtScanEst">–</span>). 후보 구간은 앞쪽 3초 여유 포함(서브 준비 구간) · 최대 30초. 스윙 분석 탭의 10초 제한과 별개로 긴 영상을 올릴 수 있어요.</p>
+    </section>
+
+    <section class="card" id="mtSegmentCard" hidden>
+      <div class="step"><span class="num">2</span><h2>분석할 구간 고르기</h2></div>
+      <p class="note" id="mtScanSummary"></p>
+      <canvas class="mt-scan-canvas" id="mtScanCanvas" width="640" height="96" aria-label="움직임 에너지 타임라인"></canvas>
+      <div id="mtTopWrap">
+        <div class="mt-cands-head"><b id="mtCandsHead">긴 랠리 TOP 10</b><span class="tiny">탭하면 바로 분석 · 길이·움직임 점수순</span></div>
+        <div class="mt-cands mt-cands-top" id="mtCands" role="group" aria-label="긴 랠리 TOP 10 후보 구간"></div>
+        <button type="button" class="ghost small mt-cands-toggle" id="mtCandsToggle" hidden>전체 보기</button>
+        <div class="mt-cands mt-cands-all" id="mtCandsAll" role="group" aria-label="전체 랠리 후보 구간" hidden></div>
+      </div>
+      <div class="mt-range-row">
+        <label class="mt-range"><span>시작</span><input type="range" id="mtStart" min="0" max="10" step="0.1" value="0"><b id="mtStartVal">0.0초</b></label>
+        <label class="mt-range"><span>끝</span><input type="range" id="mtEnd" min="0" max="10" step="0.1" value="10"><b id="mtEndVal">10.0초</b></label>
+      </div>
+      <p class="note" id="mtSelNote">권장 5~30초 · 최대 30초</p>
+
+      <div class="mt-quick-opts">
+        <div class="mt-opt-line">
+          <span class="mini-label">모드</span>
+          <div class="seg" id="mtModeSeg" role="group" aria-label="분석 모드 (코트 종류·복식 담당 구역)">
+            <button type="button" data-mode="singles" data-side="deuce" aria-pressed="false">단식</button>
+            <button type="button" data-mode="doubles" data-side="deuce" class="on" aria-pressed="true">복식 듀스</button>
+            <button type="button" data-mode="doubles" data-side="ad" aria-pressed="false">복식 애드</button>
+          </div>
+        </div>
+        <div class="mt-opt-line">
+          <span class="mini-label">모델</span>
+          <div class="seg" id="mtModelSeg" role="group" aria-label="자세 분석 모델">
+            <button type="button" data-model="lite" class="on" aria-pressed="true">기본(빠름)</button>
+            <button type="button" data-model="full" aria-pressed="false">정밀(풀)</button>
+          </div>
+          <span class="tiny mt-opt-help">정밀(풀) — 원거리 방송 화면 발 검출에 유리 · 느림</span>
+        </div>
+      </div>
+      <button type="button" class="primary mt-quickrun" id="mtQuickRunBtn">선택 구간 바로 분석</button>
+      <div class="progress" id="mtRunProg" hidden>
+        <div class="bar"><i id="mtRunBar"></i></div>
+        <div class="progress-text" id="mtRunText"></div>
+        <button type="button" class="ghost small" id="mtRunCancel">분석 취소</button>
+      </div>
+      <div class="msg" id="mtRunMsg" aria-live="polite"></div>
+      <p class="mt-fail-why" id="mtFailWhy" hidden></p>
+      <div class="mt-retry-row" id="mtRetryRow" hidden>
+        <button type="button" class="ghost small mt-retry" id="mtRetryFullBtn">정밀(풀) 모델로 다시 분석</button>
+        <button type="button" class="ghost small mt-retry" id="mtRetryLongestBtn">가장 긴 다른 랠리 구간 바로 해보기</button>
+      </div>
+      <div class="msg diag" id="mtRunDiag" aria-live="polite" hidden></div>
+
+      <details class="mt-calib-acc" id="mtCalibAcc">
+        <summary>
+          <span class="mt-acc-title">코트 4점 찍기 <span class="tiny">(선택 · 실제 m 변환)</span></span>
+          <span class="mt-acc-state" id="mtCalibAccState">0/4점</span>
+          <span class="mt-acc-arrow" aria-hidden="true">▾</span>
+        </summary>
+        <div class="mt-calib-inner" id="mtCalibCard">
+          <p class="note" id="mtCalibHint">영상 위에 코트 네 모서리를 <b>좌상 → 우상 → 우하 → 좌하</b> 순서로 찍으세요. 찍은 점은 끌어서 옮길 수 있어요. 아래쪽(화면 가까운 쪽)을 내 진영으로 봅니다.</p>
+          <div class="mt-calib-wrap"><canvas id="mtCalibCanvas" class="mt-calib-canvas" width="640" height="360" aria-label="코트 네 모서리 캘리브레이션"></canvas></div>
+          <video id="mtWorkVideo" class="mt-work" playsinline muted preload="auto" aria-hidden="true" tabindex="-1"></video>
+          <div class="mt-calib-row">
+            <label class="mt-range"><span>대표 프레임</span><input type="range" id="mtCalibTime" min="0" max="10" step="0.05" value="0"><b id="mtCalibTimeVal">0.00초</b></label>
+          </div>
+          <div class="mt-calib-opts">
+            <div class="seg" id="mtCourtMode" role="group" aria-label="코트 종류">
+              <button type="button" data-mode="doubles" class="on" aria-pressed="true">복식</button>
+              <button type="button" data-mode="singles" aria-pressed="false">단식</button>
+            </div>
+            <span class="mt-calib-count" id="mtCalibCount">0/4점</span>
+            <button type="button" class="ghost small" id="mtCalibReset" disabled>초기화</button>
+          </div>
+          <div class="mt-side-row" id="mtSideRow">
+            <span class="mini-label">복식 담당 구역</span>
+            <div class="seg" id="mtSideSeg" role="group" aria-label="복식 담당 구역">
+              <button type="button" data-side="deuce" class="on" aria-pressed="true">듀스(우측)</button>
+              <button type="button" data-side="ad" aria-pressed="false">애드(좌측)</button>
+            </div>
+          </div>
+          <p class="note" id="mtCalibRefNote">회복 기준 · 복식 듀스(우측) 담당 반코트 중앙(X 8.228m · 75%) — 전술 원칙(단식=베이스라인 정중앙 회복, 복식=담당 반코트 중앙 회복)에 따른 측정 기준</p>
+          <div class="mt-calib-actions">
+            <button type="button" class="primary" id="mtRunBtn" disabled>미터(m)로 재계산</button>
+            <button type="button" class="ghost small" id="mtCalibCloseBtn">접기</button>
+          </div>
+        </div>
+      </details>
+      <p class="tiny">2단계는 고른 구간만 <b>10fps</b>로 자세를 읽습니다(발열을 위해 15fps 상한 · 최대 30초).</p>
+    </section>
+
+    <section id="mtResult" class="mt-result" hidden>
+      <!-- 2.6: 결과 최상단 = 코치 총평(좋은 점/나쁜 점/다음 연습 포인트) + 분석 대상 + 신뢰도 경고 -->
+      <div class="card mt-coach-card" id="mtCoachCard">
+        <div class="mt-badge-pill" id="mtResultBadge">가까운 선수 1명 · 발 움직임 해설 (공 추적 미포함)</div>
+        <div class="mt-target-line" id="mtTargetLine">가까운 선수 1명 · 발 움직임 해설 (공 추적 미포함)</div>
+        <div class="mt-lowconf" id="mtLowConf" role="alert" hidden>
+          <div class="mt-lowconf-text" id="mtLowConfText"></div>
+          <button type="button" class="ghost small mt-lowconf-retry" id="mtLowConfRetryBtn">정밀(풀) 모델로 다시 분석</button>
+        </div>
+        <h2 class="mt-coach-head">코치 총평</h2>
+        <div class="mt-coach-block good" id="mtCoachGood"></div>
+        <div class="mt-coach-block bad" id="mtCoachBad"></div>
+        <div class="mt-coach-block drill" id="mtCoachDrill"></div>
+        <!-- 2.8: 자동 해설 — 장면별 타임라인 해설 (탭하면 집중 보기 해당 시각으로 점프) -->
+        <div class="mt-auto-result" id="mtAutoResult" hidden>
+          <h3 class="mt-auto-res-head">🎙 장면별 타임라인 해설</h3>
+          <p class="tiny mt-auto-res-sub" id="mtAutoResultSub"></p>
+          <div class="mt-auto-headline" id="mtAutoResultHeadline"></div>
+          <div class="mt-auto-list" id="mtAutoResultList"></div>
+          <div class="mt-auto-concl" id="mtAutoResultConcl"></div>
+          <div class="mt-auto-drill" id="mtAutoResultDrill"></div>
+        </div>
+        <p class="tiny mt-coach-note" id="mtCoachNote"></p>
+      </div>
+
+      <div class="card mt-summary">
+        <div class="mt-sum-head">
+          <div><b id="mtSumTitle">상세 수치</b><span class="tiny" id="mtSumSub"></span></div>
+          <span class="pill" id="mtUnitPill">실제 거리 m</span>
+        </div>
+        <button type="button" class="ghost small mt-open-calib" id="mtOpenCalibBtn" hidden>코트 4점 찍어 실제 m(미터)로 다시 계산</button>
+        <button type="button" class="ghost small mt-metrics-toggle" id="mtMetricsToggle" aria-expanded="false" aria-controls="mtMetricsBody">상세 수치 보기 (숫자 지표 펼치기)</button>
+        <div class="mt-metrics-body" id="mtMetricsBody" hidden>
+          <p class="mt-ref-note" id="mtRefNote"></p>
+          <p class="mt-partner-note" id="mtPartnerNote" hidden></p>
+          <div class="mt-metrics" id="mtMetrics"></div>
+        </div>
+      </div>
+
+      <div class="card mt-court-card">
+        <div class="card-head"><h2>탑뷰 궤적 · 히트맵</h2></div>
+        <canvas id="mtCourtCanvas" class="mt-court-canvas" width="640" height="840" aria-label="탑뷰 코트 궤적과 위치 히트맵"></canvas>
+        <p class="note" id="mtCourtNote"></p>
+        <div class="mt-legend"><span><i class="dot heat"></i>위치 히트맵</span><span><i class="dot line"></i>이동 궤적</span><span><i class="dot pin"></i>현재 위치</span></div>
+      </div>
+
+      <div class="card mt-play-card" id="mtPlayCard">
+        <div class="card-head"><h2>이 순간 점검</h2><span class="mt-play-head-right"><span class="pill mt-nowtag" id="mtNowTag">–</span><button type="button" class="ghost small mt-focus-open" id="mtFocusOpenBtn">전체 화면으로 보기</button></span></div>
+        <div class="mt-video-wrap"><video id="mtVideo" playsinline muted preload="auto"></video></div>
+        <div class="mt-transport">
+          <button type="button" class="mt-btn" id="mtPrevSeg" aria-label="이전 장면">‹ 이전 장면</button>
+          <button type="button" class="mt-btn play" id="mtPlay" aria-label="재생" aria-pressed="false">▶</button>
+          <button type="button" class="mt-btn" id="mtNextSeg" aria-label="다음 장면">다음 장면 ›</button>
+        </div>
+        <div class="mt-scrub-row">
+          <input type="range" id="mtScrub" min="0" max="1000" step="1" value="0" aria-label="구간 재생 위치">
+          <span class="mt-time" id="mtTime">0.00 / 0.00초</span>
+        </div>
+        <canvas id="mtTimeline" class="mt-timeline" width="640" height="72" aria-label="움직임 태그 타임라인"></canvas>
+        <div class="mt-tagchips" id="mtTagChips" role="group" aria-label="움직임 구간"></div>
+        <div class="mt-now-card" id="mtNowCard">
+          <div class="mt-now-title" id="mtNowTitle">–</div>
+          <div class="mt-now-line" id="mtNowLine">–</div>
+          <div class="mt-now-basis" id="mtNowBasis"></div>
+        </div>
+        <p class="note" id="mtSavedNote" hidden>저장된 요약을 불러왔어요 — 영상 파일은 저장하지 않아 이 요약에서는 재생할 수 없습니다.</p>
+      </div>
+
+      <!-- 2.7: 결과 화면 상황별 코칭 바 — 상황 칩 8종 + 득점/실점 토글 → 실측 연동 코칭 카드 · 순간 메모 -->
+      <div class="card mt-tac-result-card" id="mtTacResultCard">
+        <div class="card-head"><h2>상황별 코칭</h2><span class="tiny">영상 순간을 보고 상황 버튼을 탭하면 측정된 내 발 데이터 + 전술 정석을 합쳐 코칭</span></div>
+        <div id="mtTacResult"></div>
+      </div>
+
+      <div class="card mt-advice-card">
+        <h2>규칙 기반 원포인트 조언</h2>
+        <div id="mtAdviceList"></div>
+        <p class="tiny">공·상대 자동 판정은 하지 않습니다. 공·상대 자동 추적이 필요한 전술(크로스/다운더라인 샷 선택, 상대 약점 공략, 공격/수비 전환 판단 등)은 판정하지 않고, 모든 조언은 위에서 잰 발 위치·이동 수치에 근거합니다.</p>
+      </div>
+
+      <div class="result-actions">
+        <button type="button" class="primary" id="mtSaveBtn">이 요약 저장</button>
+        <button type="button" class="ghost" id="mtNewBtn">새 영상 분석</button>
+        <span class="save-note" id="mtSaveNote" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section class="card" id="mtHistCard">
+      <div class="card-head"><h2>최근 경기 분석</h2><button type="button" class="ghost small" id="mtHistClear" hidden>기록 지우기</button></div>
+      <div id="mtHistList"></div>
+      <p class="tiny">요약(수치·태그·궤적 좌표)만 이 기기에 저장합니다. 영상 파일 자체는 저장하지 않아요.</p>
+    </section>
+
+    <!-- 2.4: 집중 보기(전체 화면 전환) 플레이어 — 후보 분석 완료 시 자동 열림, 좌상단 × 닫기로 복귀 -->
+    <div class="mt-focus" id="mtFocus" role="dialog" aria-modal="true" aria-label="집중 보기 플레이어" hidden>
+      <div class="mt-focus-top">
+        <button type="button" class="mt-focus-close" id="mtFocusClose" aria-label="집중 보기 닫기">× 닫기</button>
+        <div class="mt-focus-head">
+          <b>집중 보기</b>
+          <span id="mtFocusSub"></span>
+        </div>
+      </div>
+      <div class="mt-focus-video-wrap" id="mtFocusWrap">
+        <video id="mtFocusVideo" playsinline muted preload="auto"></video>
+        <div class="mt-focus-pin" id="mtFocusPin" hidden><i></i><span>발 위치</span></div>
+        <span class="mt-focus-tag" id="mtFocusVideoTag">–</span>
+        <span class="mt-focus-honest">가까운 선수 1명 · 발 움직임 해설 (공 추적 미포함)</span>
+      </div>
+      <!-- 2.7: 영상 바로 아래 — 가로 스크롤 원탭 상황 칩 8종 + 득점/실점 토글 -->
+      <div class="mt-focus-tac" id="mtTacFocus"></div>
+      <div class="mt-focus-timeline-row">
+        <canvas id="mtFocusTimeline" class="mt-timeline" width="640" height="72" aria-label="집중 보기 움직임 태그 타임라인"></canvas>
+        <div class="mt-focus-ctl">
+          <button type="button" class="mt-btn play" id="mtFocusPlay" aria-label="재생" aria-pressed="false">▶</button>
+          <input type="range" id="mtFocusScrub" min="0" max="1000" step="1" value="0" aria-label="집중 보기 재생 위치">
+          <span class="mt-time" id="mtFocusTime">0.00 / 0.00초</span>
+        </div>
+      </div>
+      <div class="mt-focus-body">
+        <div class="mt-focus-scroll" id="mtFocusScroll">
+          <!-- 2.8: 자동 해설 — 버튼 없이 바로 펼쳐져 보임 · 항목 탭 → 해당 시각으로 영상 즉시 이동 + 하이라이트 -->
+          <section class="mt-auto" id="mtAuto" aria-label="자동 해설">
+            <button type="button" class="mt-auto-head-btn" id="mtAutoHead" aria-expanded="true" aria-controls="mtAutoBody">
+              <span class="mt-auto-title">🎙 자동 해설</span>
+              <span class="mt-auto-sub" id="mtAutoSub"></span>
+              <span class="mt-auto-arrow" aria-hidden="true">▾</span>
+            </button>
+            <div class="mt-auto-body" id="mtAutoBody">
+              <div class="mt-auto-headline" id="mtAutoHeadline"></div>
+              <div class="mt-auto-list" id="mtAutoList"></div>
+              <div class="mt-auto-concl" id="mtAutoConcl"></div>
+              <div class="mt-auto-drill" id="mtAutoDrill"></div>
+            </div>
+          </section>
+          <div class="mt-focus-desc" id="mtFocusDesc">
+            <div class="mt-focus-desc-head"><span class="pill mt-focus-nowtag" id="mtFocusCardTag">–</span><span class="tiny" id="mtFocusWhen"></span></div>
+            <div class="mt-focus-desc-title" id="mtFocusTitle">–</div>
+            <div class="mt-focus-desc-line" id="mtFocusLine">–</div>
+            <div class="mt-focus-desc-basis" id="mtFocusBasis"></div>
+            <div class="mt-focus-desc-summary" id="mtFocusSummary"></div>
+          </div>
+        </div>
+        <!-- 2.7: 상황 칩을 탭하면 이 자리(설명 카드 영역)에 실측 연동 코칭 카드가 바로 표시된다 -->
+        <div class="mt-focus-taccard" id="mtTacFocusCard" hidden></div>
+      </div>
+      <div class="mt-focus-foot">
+        <button type="button" class="mt-btn" id="mtFocusPrev">‹ 이전 장면</button>
+        <button type="button" class="ghost small" id="mtFocusMetricsBtn">전체 지표 보기</button>
+        <button type="button" class="mt-btn" id="mtFocusNext">다음 장면 ›</button>
+      </div>
+    </div>
+
+    <!-- 2.7: 전술 가이드 — 영상 없어도 8종 교과서 열람 -->
+    <div class="mt-tac-guide" id="mtTacGuide" role="dialog" aria-modal="true" aria-label="전술 가이드 — 상황별 8종" hidden>
+      <div class="mt-tg-head">
+        <div class="mt-tg-title"><b>📖 전술 가이드</b><span class="tiny" id="mtTacGuideSub">상황별 정석 8종 — 단식·복식 관점</span></div>
+        <button type="button" class="mt-tg-close" id="mtTacGuideClose" aria-label="전술 가이드 닫기">× 닫기</button>
+      </div>
+      <p class="mt-tg-note" id="mtTacGuideNote"></p>
+      <div class="mt-tg-list" id="mtTacGuideList"></div>
+    </div>
+
+    <div class="limits">
+      <p>• 단일 카메라 영상이라 공과 상대 선수는 자동으로 판정하지 않습니다. 공격/수비 판단, 공 궤적, 구질 수치는 만들지 않아요.</p>
+      <p>• 공·상대 자동 추적이 필요한 전술(크로스/다운더라인 샷 선택, 상대 약점 공략, 상대 타구 방향에 따른 포지셔닝 판단 등)은 판정하지 않습니다.</p>
+      <p>• 회복 기준점은 전술 원칙에 따라 단식은 베이스라인 정중앙(X 4.115m · 50%), 복식은 담당 반코트(듀스·우측 X 8.228m · 75% / 애드·좌측 X 2.743m · 25%) 중앙으로 계산합니다.</p>
+      <p>• 발 위치는 MediaPipe Pose의 발목·발끝 랜드마크 중점을 씁니다. 흔들림과 가림에 따라 수십 cm 오차가 있어 절대 위치보다 좌우 균형·회복·이동 패턴을 보는 데 쓰세요.</p>
+      <p>• 코트 네 모서리 캘리브레이션은 사용자가 영상에서 찍은 점을 그대로 씁니다. 점이 부정확하면 m 값도 그만큼 어긋납니다. 건너뛰면 화면 기준 %로만 표기하고 미터 기반 전후 구역(전위/노맨스랜드/베이스라인 근처·뒤)은 코트 4점 설정 시 정확 계산됩니다.</p>
+    </div>
+  </section>
+  <!-- MATCH_VIEW_END -->
+  </section>
+
+<!-- COURTS_VIEW_START -->
+  <section id="courtsView" class="courts-view" role="tabpanel" aria-labelledby="bt-courts" hidden>
+    <!-- 3.0: 세그먼트 3개 — 코트 | 레슨·코치 | 샵·스트링 -->
+    <nav class="ct-tabs" role="tablist" aria-label="코트 화면">
+      <button type="button" role="tab" id="ctTab-courts" aria-controls="ctPanel-courts" aria-selected="true">코트</button>
+      <button type="button" role="tab" id="ctTab-coach" aria-controls="ctPanel-coach" aria-selected="false">레슨·코치</button>
+      <button type="button" role="tab" id="ctTab-shops" aria-controls="ctPanel-shops" aria-selected="false">샵·스트링</button>
+    </nav>
+
+    <section class="ct-panel on" id="ctPanel-courts" role="tabpanel" aria-labelledby="ctTab-courts">
+      <!-- 2.9: 장소 · 날짜 · 시간 · 날씨 1줄(모바일 컴팩트) 예약 바 -->
+      <div class="ct-bookbar" id="ctBookBar" aria-label="코트 예약 조건">
+        <div class="ct-bb-line ct-bb-placeline">
+          <span class="ct-bb-label">📍 장소</span>
+          <div class="ct-bb-chips" id="ctBaseRow" role="group" aria-label="기준 위치">
+            <button type="button" class="ct-chip ct-base-chip ct-geo-btn" id="ctGeoBtn" aria-label="내 주변(GPS) 위치 찾기">내 주변(GPS)</button>
+            <button type="button" class="ct-chip ct-base-chip" data-base="suwon" aria-pressed="false">수원</button>
+            <button type="button" class="ct-chip ct-base-chip" data-base="dongtan" aria-pressed="false">화성·동탄</button>
+            <button type="button" class="ct-chip ct-base-chip" data-base="yongin" aria-pressed="false">용인</button>
+          </div>
+          <input type="search" id="ctQ" class="ct-bb-q" placeholder="동네·역·코트명 (예: 영통, 동탄역, 수지)" autocomplete="off" aria-label="동네·역·코트명 검색">
+        </div>
+        <div class="ct-bb-line ct-bb-dateline">
+          <div class="ct-bb-group" role="group" aria-label="날짜">
+            <span class="ct-bb-label">📅 날짜</span>
+            <button type="button" class="ct-chip ct-date-chip" data-date-mode="today" aria-pressed="true">오늘</button>
+            <button type="button" class="ct-chip ct-date-chip" data-date-mode="tomorrow" aria-pressed="false">내일</button>
+            <button type="button" class="ct-chip ct-date-chip" data-date-mode="sat" aria-pressed="false">토</button>
+            <button type="button" class="ct-chip ct-date-chip" data-date-mode="sun" aria-pressed="false">일</button>
+            <label class="ct-date-pick"><span>직접</span><input type="date" id="ctDatePick" aria-label="예약 날짜 직접 선택"></label>
+          </div>
+          <div class="ct-bb-group" role="group" aria-label="시간">
+            <span class="ct-bb-label">⏰ 시간</span>
+            <button type="button" class="ct-chip ct-time-chip" data-time-slot="9" aria-pressed="true">오전(09:00)</button>
+            <button type="button" class="ct-chip ct-time-chip" data-time-slot="14" aria-pressed="false">오후(14:00)</button>
+            <button type="button" class="ct-chip ct-time-chip" data-time-slot="19" aria-pressed="false">야간(19:00)</button>
+          </div>
+        </div>
+        <div class="ct-wx-row">
+          <div class="ct-wx-line" id="ctWeatherBadge" aria-live="polite"></div>
+          <div class="ct-wx-warn" id="ctWxWarn" hidden></div>
+        </div>
+        <p class="ct-geo-msg" id="ctGeoMsg" hidden></p>
+      </div>
+      <!-- 3.2: 전환 안내 — 예약 바 아래 1줄 접기 토글(펼치면 전체 문구) -->
+      <div class="ct-banner ct-banner-mini" id="ctBanner" aria-label="전환 공지">
+        <button type="button" class="ct-banner-toggle" id="ctBannerToggle" aria-expanded="false" aria-controls="ctBannerBody">
+          <span class="ct-dot" aria-hidden="true"></span>
+          <span class="ct-banner-line">전환 안내 · 수원시 경기공유서비스 12/28 예약·결제 중단 → 12/31 종료 · 2027-01부터 공유누리(eshare.go.kr) 이전</span>
+          <span class="ct-banner-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="ct-banner-body" id="ctBannerBody" hidden>
+          <p><b>수원시 경기공유서비스 12/28 예약·결제 중단 → 12/31 종료</b> · 2027-01 이용분부터 <b>공유누리(eshare.go.kr)</b>로 이전, 계정 연동 불가</p>
+          <p class="ct-sub">화성시: 관내 전월 27일 10:00 / 관외 전월 1일 10:00 · 용인시: 구민 15일 · 시민 17일 · 일반 18일 9시 오픈 (2027-01분은 기흥 12/15, 처인·수지 12/16)</p>
+        </div>
+      </div>
+      <!-- 3.3: 필터 카드 접기 — 한 줄 토글 칩(필터 · 전체 ▾) 아래에 필터 칩을 접어 둔다 -->
+      <div class="ct-filter-card collapsed" id="ctFilterCard">
+        <button type="button" class="ct-filter-toggle" id="ctFilterToggle" aria-expanded="false" aria-controls="ctFilterBody">
+          <span class="ct-filter-ico" aria-hidden="true">⚙</span>
+          <span class="ct-filter-summary" id="ctFilterSummary">필터 · 전체</span>
+          <span class="ct-filter-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="ct-filter-body" id="ctFilterBody" hidden>
+          <div class="ct-chips" id="ctChips"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="ct-panel" id="ctPanel-shops" role="tabpanel" aria-labelledby="ctTab-shops">
+      <div class="ct-tools">
+        <div class="ct-search-row">
+          <input type="search" id="ctShopQ" placeholder="샵 이름·동네·브랜드 검색" autocomplete="off" aria-label="용품·스트링 샵 검색">
+          <button type="button" class="ct-geo-btn" id="ctShopGeoBtn" aria-label="내 위치 찾기">내 위치 찾기</button>
+        </div>
+        <div class="ct-base-row" id="ctShopBaseRow" role="group" aria-label="기준 위치">
+          <span class="ct-lbl">기준 위치</span>
+          <button type="button" class="ct-chip ct-base-chip" data-base="suwon" aria-pressed="false">수원</button>
+          <button type="button" class="ct-chip ct-base-chip" data-base="dongtan" aria-pressed="false">동탄</button>
+          <button type="button" class="ct-chip ct-base-chip" data-base="yongin" aria-pressed="false">용인</button>
+          <span class="ct-base-note">위치 권한이 없어도 기준 위치를 고르면 그곳에서 가까운 순으로 정렬돼요</span>
+        </div>
+        <div class="ct-chips" id="ctShopChips"></div>
+        <p class="ct-geo-msg" id="ctShopGeoMsg" hidden></p>
+      </div>
+    </section>
+
+    <!-- 2.1 신규: 코치(레슨 프로) 프로필 — 공개 자료(테니스 코치·아카데미 명단, 2026-12-15) 기준. 미확인은 "미확인"으로 정직 표기 -->
+    <section class="ct-panel" id="ctPanel-coach" role="tabpanel" aria-labelledby="ctTab-coach">
+      <p class="co-notice" id="coNotice">공개 자료(홈페이지·블로그·지도) 기준 정보입니다. 자격·경력·수강료 세부 조건은 전화/상담으로 확인해 주세요.</p>
+      <div class="ct-tools">
+        <div class="ct-search-row">
+          <input type="search" id="coQ" placeholder="코치명·아카데미·동네 검색" autocomplete="off" aria-label="코치 검색">
+        </div>
+        <div class="ct-chips" id="coChips"></div>
+      </div>
+      <p class="ct-count" id="coCount"></p>
+      <div class="co-list" id="coList"></div>
+    </section>
+
+    <!-- 코트 / 샵·스트링 세그먼트가 함께 쓰는 지도 카드 + 각 탭 전용 목록 -->
+    <div class="ct-panel on" id="ctFindBody">
+      <div class="ct-map-card" id="ctMapCard">
+        <div class="ct-map-head">
+          <h2 id="ctMapTitle">코트 지도</h2>
+          <!-- 1.9: 간편 지도 ↔ 실제 도로 지도(OpenStreetMap) 전환 — APK 모드에서만 표시(미니앱은 네트워크 차단) -->
+          <div class="ct-map-mode" id="ctMapMode" role="group" aria-label="지도 종류" hidden>
+            <button type="button" data-mapmode="simple" aria-pressed="true">간편 지도</button>
+            <button type="button" data-mapmode="osm" id="ctMapModeOsm" aria-pressed="false">실제 지도</button>
+          </div>
+        </div>
+        <span class="ct-map-count" id="ctMapCount"></span>
+        <!-- 웹 PWA: 카카오맵 도메인 미등록·오프라인일 때 조용히 알리는 1줄 배너 -->
+        <p class="ct-kk-banner" id="ctKakaoBanner" role="status" hidden></p>
+        <div class="ct-map" id="ctMap">
+          <!-- 웹 PWA: 카카오맵 JS SDK 지도 (도메인 등록 후 활성화, 실패 시 OSM 파스텔로 폴백) -->
+          <div class="ct-kakao" id="ctKakao" role="region" aria-label="카카오맵 코트 지도" hidden></div>
+          <svg class="ct-map-svg" id="ctMapSvg" role="img" aria-label="수원·동탄·용인 테니스 코트 지도"></svg>
+          <!-- 1.9: 실제 도로 지도(OSM 타일 슬리피 맵) — 앱 내장 구현, API 키 불필요 -->
+          <div class="ct-osm" id="ctOsm" role="region" aria-label="실제 도로 지도(OpenStreetMap)" hidden>
+            <div class="ct-osm-tiles" id="ctOsmTiles" aria-hidden="true"></div>
+            <div class="ct-osm-pins" id="ctOsmPins"></div>
+            <div class="ct-map-me" id="ctOsmMe" hidden><i></i></div>
+            <div class="ct-map-melabel" id="ctOsmMeLabel" hidden></div>
+            <div class="ct-map-label" id="ctOsmLabel" hidden></div>
+            <div class="ct-osm-err" id="ctOsmErr" hidden>
+              <p><b>지도 타일을 불러오지 못했어요</b>인터넷 연결이 끊겼거나 OSM 파스텔(HOT) 타일 서버에 닿지 못했습니다. 오프라인에서도 보장되는 간편 지도로 바로 볼 수 있어요.</p>
+              <div class="ct-osm-err-btns">
+                <button type="button" class="primary" id="ctOsmToSimple">간편 지도로 전환</button>
+                <button type="button" id="ctOsmRetry">다시 시도</button>
+              </div>
+            </div>
+            <div class="ct-osm-attr" id="ctOsmAttr" aria-hidden="true">© OpenStreetMap contributors, Tiles style by Humanitarian OpenStreetMap Team</div>
+          </div>
+          <div class="ct-map-pins" id="ctMapPins"></div>
+          <div class="ct-map-me" id="ctMapMe" hidden><i></i></div>
+          <div class="ct-map-melabel" id="ctMapMeLabel" hidden></div>
+          <div class="ct-map-label" id="ctMapLabel" hidden></div>
+          <div class="ct-map-ctrl" role="group" aria-label="지도 전체 보기">
+            <!-- 1.9: +/− 버튼 제거 — 손가락 드래그·핀치·휠로 조작, 길을 잃었을 때만 전체 보기 -->
+            <button type="button" id="ctFit" class="ct-map-btn ct-map-fit" aria-label="전체 보기">전체</button>
+          </div>
+          <div class="ct-map-north" aria-hidden="true">N</div>
+          <div class="ct-map-scale" id="ctMapScale" aria-hidden="true"></div>
+        </div>
+        <div class="ct-map-legend" id="ctMapLegend" aria-label="지도 범례"></div>
+      </div>
+
+      <div id="ctCourtsBody">
+        <p class="ct-count" id="ctCount"></p>
+        <div class="ct-list" id="ctList"></div>
+        <div class="ct-prompt-row">
+          <a class="ct-prompt-link" href="prompt:수원·동탄·용인 코트 앱에 저장한 즐겨찾기 기준으로 오픈일 알림 맞춰 줘">즐겨찾기 기준 오픈일 알림 맞춰 달라고 하기</a>
+        </div>
+      </div>
+      <div id="ctShopsBody" hidden>
+        <p class="ct-count" id="ctShopCount"></p>
+        <div class="ct-list" id="ctShopList"></div>
+      </div>
+    </div>
+
+    <footer class="ct-foot">출처: 수원시 통합예약, 경기공유서비스·공유누리, 화성특례시 통합예약, 용인특례시 공공체육시설 통합예약, 네이버 플레이스·라켓타임·스매시·업체 공개 페이지, 테니스픽 스트링샵 목록·뵐클테니스코리아·요넥스코리아 대리점 목록 (2026-12-19 읽기 전용 조회). 잔여현황은 로그인·본인인증이 필요해 확인하지 못했습니다.</footer>
+
+    <div class="ct-detail-backdrop" id="ctDetailBackdrop" hidden></div>
+    <section class="ct-detail" id="ctDetail" role="dialog" aria-modal="true" aria-labelledby="ctDetailTitle" hidden>
+      <div class="ct-detail-grab" aria-hidden="true"></div>
+      <button type="button" class="ct-detail-close" id="ctDetailClose" aria-label="상세 닫기">×</button>
+      <div class="ct-detail-body" id="ctDetailBody"></div>
+    </section>
+    <div class="ct-toast" id="ctToast" role="status" aria-live="polite" hidden></div>
+  </section>
+  <!-- COURTS_VIEW_END -->
+
+  <section id="myView" class="my-view" role="tabpanel" aria-labelledby="bt-my" hidden>
+    <div class="my-head">
+      <h2>마이</h2>
+      <p class="my-sub">분석 기록·즐겨찾기·예약 카드는 이 기기에만 저장돼요.</p>
+    </div>
+    <section class="card my-card" id="myRecordsCard">
+      <div class="card-head"><h2>내 분석 기록</h2><button type="button" class="ghost small" id="myRecordsClear" hidden>기록 지우기</button></div>
+      <div id="myRecords"></div>
+    </section>
+    <section class="card my-card" id="myFavCard">
+      <div class="card-head"><h2>즐겨찾기</h2></div>
+      <div class="courts-scope" id="myFavScope"><div id="ctFavs"></div></div>
+    </section>
+    <section class="card my-card" id="myBookingsCard">
+      <div class="card-head"><h2>내 예약 카드</h2></div>
+      <div id="myBookings"></div>
+    </section>
+    <section class="card my-card" id="mySettingsCard">
+      <div class="card-head"><h2>설정</h2></div>
+      <button type="button" class="ghost my-reset-btn" id="myResetBtn">저장 데이터 초기화</button>
+      <div class="my-reset-confirm" id="myResetConfirm" hidden>
+        <p class="note">이 기기에 저장된 분석 기록·즐겨찾기·예약 카드·메모가 모두 지워집니다. 되돌릴 수 없어요.</p>
+        <div class="my-reset-actions">
+          <button type="button" class="ghost" id="myResetCancel">취소</button>
+          <button type="button" class="primary danger" id="myResetGo">초기화</button>
+        </div>
+      </div>
+      <p class="tiny" id="myVersion">SwingCheck 3.9 · Tennis-MoCap CC BY-SA 3.0</p>
+      <p class="tiny">모션 출처: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 인체 모델: CC0 53-bone rig · 3D 엔진: three.js r164 (MIT) · 100% 오프라인 동작</p>
+    </section>
+  </section>
+
+  <nav class="tabbar" id="tabBar" role="tablist" aria-label="주요 탭">
+    <button type="button" role="tab" class="tab-btn" id="bt-home" aria-controls="homeView" aria-selected="true"><span class="tb-ico" aria-hidden="true">🏠</span><span class="tb-lbl">홈</span></button>
+    <button type="button" role="tab" class="tab-btn" id="bt-analyze" aria-controls="analyzeView" aria-selected="false"><span class="tb-ico" aria-hidden="true">🎾</span><span class="tb-lbl">분석</span></button>
+    <button type="button" role="tab" class="tab-btn" id="bt-courts" aria-controls="courtsView" aria-selected="false"><span class="tb-ico" aria-hidden="true">📍</span><span class="tb-lbl">코트·예약</span></button>
+    <button type="button" role="tab" class="tab-btn" id="bt-my" aria-controls="myView" aria-selected="false"><span class="tb-ico" aria-hidden="true">👤</span><span class="tb-lbl">마이</span></button>
+  </nav>
+</div>
+
+<!-- 3.2: 표준 3D 7종 뷰어 (서브 v4.2 + 6개 스윙 v2.3 오프라인 통합 · 노란 원 제거) -->
+<section id="serve3dView" class="serve3d-view" role="dialog" aria-modal="true" aria-label="표준 3D 7종 뷰어" hidden>
+  <div class="s3d-head">
+    <button type="button" id="serve3dBack" class="s3d-back" aria-label="뒤로">‹ 뒤로</button>
+    <b class="s3d-title">표준 3D 7종 <span class="s3d-ver">v3.9</span></b>
+    <span class="s3d-meta">서브 v4.2 · 스윙 v2.3</span>
+  </div>
+  <div class="s3d-frame-wrap">
+    <iframe id="serve3dFrame" title="표준 3D 7종 — 서브 v4.2 · 스윙 6종 v2.3 (Tennis-MoCap 100Hz 뷰어)" loading="lazy"></iframe>
+  </div>
+  <div class="s3d-foot">
+    <p class="s3d-credit" id="serve3dCredit">모션: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.2 + 스윙 6종 v2.3 · 인체: CC0 53-bone rig · three.js r164 · 오프라인</p>
+    <button type="button" class="primary s3d-cta" id="serve3dCta">내 영상으로 똑같이 해 보기</button>
+  </div>
+</section>
+
+<!-- 3.0: 예약 저장 모달 -->
+<div class="bk-backdrop" id="bkSaveBackdrop" hidden></div>
+<section class="bk-modal" id="bkSaveModal" role="dialog" aria-modal="true" aria-labelledby="bkSaveTitle" hidden>
+  <div class="bk-modal-body" id="bkSaveBody"></div>
+</section>
+
+<!-- 3.0: 예약 확정 카드 모달 -->
+<div class="bk-backdrop" id="bkCardBackdrop" hidden></div>
+<section class="bk-modal bk-card-modal" id="bkCardModal" role="dialog" aria-modal="true" aria-labelledby="bkCardTitle" hidden>
+  <div class="bk-modal-body" id="bkCardBody"></div>
+</section>
+
+<div class="v30-toast" id="v30Toast" role="status" aria-live="polite" hidden></div>
+
+<script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/courts.js"></script>
+<script type="module" src="./js/match_ui.js"></script>
+<script type="module" src="./js/v30.js"></script>
+<script type="module" src="./js/feedback.js"></script>
+</body>
+</html>

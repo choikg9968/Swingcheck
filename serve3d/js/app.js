@@ -1,0 +1,2532 @@
+// 테니스 3D 프로 뷰어 — 전 스윙 통합 (strokes-3d-pro) — serve-3d-pro-v4.2 엔진 계승
+// 포핸드 · 백핸드 · 포핸드 발리 · 백핸드 발리 · 스매시 — 실측 100Hz 광학 모캡(Tennis-MoCap, CC BY-SA 3.0) · 스윙별 200Hz(5ms) 노트 위
+// 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
+//  · 상단 스윙 전환 바(오프라인 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
+import * as THREE from "../../vendor/three.module.js";
+import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt } from "./rig.js";
+import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
+import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
+
+const D2R = Math.PI / 180;
+const U = 1 / RIG_UNIT_M;                 // rig units per metre
+const LIME_HEX = "#ccff00";
+const RED = 0xff2d55, LIME = 0xccff00;
+
+// 3.2: 비교 카드(표준 vs 내 스윙) 안에 넣을 때 — ?embed=1 이면 뷰어 크롬(전환 바·HUD설명·각도·독·출처)을 숨긴다
+const QP = new URLSearchParams(location.search);
+const EMBED = !!QP.get("embed");
+if (EMBED) document.documentElement.classList.add("embed");
+if (QP.get("bg") === "clear") document.documentElement.classList.add("embed-clear");
+
+// 실제 테니스 코트 규격(m) — 베이스라인 x=0, 센터마크 z=0, 코트 안쪽 = +X
+const COURT_M = {
+  halfLen: 11.885, singlesHalf: 4.115, doublesHalf: 5.485,
+  serviceFromBaseline: 11.885 - 6.40, baselineW: 0.10, lineW: 0.0508,
+  centerMarkLen: 0.10, centerMarkW: 0.05,
+};
+
+let STAGES = [];
+
+// 시점 프리셋: +X = 타겟(측면 화면의 오른쪽), +Z = 측면 카메라 방향.
+const PRESETS = {
+  side:  { label: "측면", deg: "0°",   az: 0 },
+  diag:  { label: "대각", deg: "45°",  az: 45 },
+  front: { label: "정면", deg: "90°",  az: 90 },
+  back:  { label: "후면", deg: "180°", az: 180 },
+};
+
+const state = {
+  ready: false, error: null,
+  frame: 0, playing: false, speed: 0.15,
+  az: PRESETS.side.az * D2R, el: 0.10, zoom: 1.0, panX: 0, panY: 0,
+  preset: "side", dirty: true, clean: false,
+  shutter: true, shutterInfo: null,
+  slowmo: false,                     // v3.8: 0.08× 임팩트 슬로모션 토글 (drop → contact 구간에서만 0.08× 로 부드럽게 감속)
+  mirror: false, alignCfg: null,     // 3.3: 겹쳐 보기 좌우 반전 · 자동 정렬 설정
+  size: { w: 1, h: 1, dpr: 1 },
+  camTarget: new THREE.Vector3(0, 0.6, 0), camDist: 12, lock: null,
+};
+let motion = null, rig = null, bodyMat = null, groundY = FLOOR_Y;
+let courtGroup = null, shadowMesh = null, racket = null, ball = null, ribbons = [], tossTube = null, launchTube = null;
+let gltfAsset = null;
+let strokeCache = {}, strokePromises = {}, currentStroke = null;
+const kickerTextEl = document.getElementById("kickerText");
+const cleanBadgeEl = document.getElementById("cleanBadge");
+
+const canvas = document.getElementById("gl");
+const hudEl = document.getElementById("hud");
+const dockEl = document.getElementById("dock");
+const anglesEl = document.getElementById("angles");
+const svgLines = document.getElementById("ovLines");
+const svgRings = document.getElementById("ovRings");
+const svgCall = document.getElementById("ovCall");
+const labelsEl = document.getElementById("labels");
+const chipsEl = document.getElementById("chips");
+const dotsEl = document.getElementById("dots");
+const scrubEl = document.getElementById("scrub");
+const timeEl = document.getElementById("timeRead");
+const playBtn = document.getElementById("playBtn");
+const speedsEl = document.getElementById("speeds");
+const loadingEl = document.getElementById("loading");
+const shutterBtn = document.getElementById("shutterBtn");
+const shutter2d = document.getElementById("shutter2d");
+const slowmoBtn = document.getElementById("slowmoBtn");
+let shCtx = null;
+
+let renderer, scene, camera;
+const _v = new THREE.Vector3();
+function v3(p) { return new THREE.Vector3(p.x, p.y, p.z || 0); }
+function V3(p) { return new THREE.Vector3(p.x, p.y, p.z); }
+function arr(v) { return [v.x, v.y, v.z]; }
+function r1(x) { return Math.round(x * 10) / 10; }
+
+// ── 텍스처/프롭 ──────────────────────────────────────────────────────────────
+function glowTexture(rgb) {
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const x = c.getContext("2d");
+  const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0.0, `rgba(${rgb},0.95)`);
+  g.addColorStop(0.28, `rgba(${rgb},0.42)`);
+  g.addColorStop(0.62, `rgba(${rgb},0.12)`);
+  g.addColorStop(1.0, `rgba(${rgb},0)`);
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function stringTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const x = c.getContext("2d");
+  x.clearRect(0, 0, 256, 256);
+  x.strokeStyle = "rgba(255,226,235,0.95)"; x.lineWidth = 2.2;
+  const n = 10;
+  for (let i = 1; i < n; i++) {
+    const p = (256 * i) / n;
+    x.beginPath(); x.moveTo(p, 0); x.lineTo(p, 256); x.stroke();
+    x.beginPath(); x.moveTo(0, p); x.lineTo(256, p); x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function makeNeonRacket() {
+  // 로컬 +Y = 샤프트(버트캡→헤드), +Z = 스트링 면 법선. 메시 원점 = 버트캡.
+  const g = new THREE.Group();
+  const matRed = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false });
+  const matRedSoft = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false });
+  const matGrip = new THREE.MeshBasicMaterial({ color: 0x38424f, toneMapped: false });
+  const matGripHi = new THREE.MeshBasicMaterial({ color: 0x9aa9bd, toneMapped: false });
+  const hoopCY = DIM.racketHeadY, RX = 0.185, RY = RX * 1.35;
+
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.031, 0.50, 16), matGrip);
+  grip.position.y = 0.26; g.add(grip);
+  for (let i = 0; i < 4; i++) {
+    const r = new THREE.Mesh(new THREE.TorusGeometry(0.029, 0.0045, 6, 18), matGripHi);
+    r.rotation.x = Math.PI / 2; r.position.y = 0.055 + i * 0.115; g.add(r);
+  }
+  const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.03, 16), matRed);
+  butt.position.y = 0.015; g.add(butt);
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.22, 12), matRed);
+  shaft.position.y = 0.62; g.add(shaft);
+
+  const a = new THREE.Vector3(0, 0.68, 0);
+  for (const s of [-1, 1]) {
+    const t = 36 * D2R;
+    const b = new THREE.Vector3(s * RX * Math.sin(t), hoopCY - RY * Math.cos(t), 0);
+    const len = a.distanceTo(b);
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, len, 8), matRed);
+    strut.position.copy(a).lerp(b, 0.5);
+    strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+    g.add(strut);
+  }
+
+  const hoop = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.016, 10, 64), matRed);
+  hoop.position.y = hoopCY; hoop.scale.set(1, 1.35, 1); g.add(hoop);
+  const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.046, 8, 64), matRedSoft);
+  hoopGlow.position.y = hoopCY; hoopGlow.scale.set(1, 1.35, 1); g.add(hoopGlow);
+
+  const sRX = RX - 0.012, sRY = RY - 0.012;
+  const bed = new THREE.Mesh(new THREE.CircleGeometry(1, 40),
+    new THREE.MeshBasicMaterial({ map: stringTexture(), transparent: true, opacity: 0.96, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+  bed.position.y = hoopCY; bed.scale.set(sRX, sRY, 1); g.add(bed);
+  const film = new THREE.Mesh(new THREE.CircleGeometry(1, 40),
+    new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+  film.position.y = hoopCY; film.scale.set(sRX, sRY, 1); g.add(film);
+
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("255,45,85"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.5, toneMapped: false }));
+  glow.position.y = hoopCY; glow.scale.set(1.05, 1.05, 1); g.add(glow);
+  return g;
+}
+
+function makeBall() {
+  const g = new THREE.Group();
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.082, 22, 16), new THREE.MeshBasicMaterial({ color: LIME, toneMapped: false }));
+  g.add(m);
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("204,255,0"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.7, toneMapped: false }));
+  halo.scale.set(0.62, 0.62, 1); g.add(halo);
+  return g;
+}
+
+class Ribbon {
+  constructor(scene, M, width, alphaHead) {
+    this.M = M; this.width = width; this.alphaHead = alphaHead;
+    const n = M * 2;
+    this.pos = new Float32Array(n * 3);
+    this.col = new Float32Array(n * 4);
+    const idx = [];
+    for (let i = 0; i < M - 1; i++) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.push(a, b, c, b, d, c);
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute("position", new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute("color", new THREE.BufferAttribute(this.col, 4));
+    this.geo.setIndex(idx);
+    this.mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false });
+    this.mesh = new THREE.Mesh(this.geo, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+    this.mesh.renderOrder = 5;
+    scene.add(this.mesh);
+    this._res = [];
+    for (let i = 0; i < M; i++) this._res.push(new THREE.Vector3());
+  }
+  // v3.2: speeds(샘플별 정규화 헤드 속도 0..1)를 받아 폭·투명도를 속도에 연동 —
+  //   느린 구간은 가늘고 흐리게, 임팩트로 갈수록 날카롭게 넓고 밝게 가속한다.
+  // v3.7: boost(0..1) — 임팩트 ±30 ms 창에서 리본 심의 색·알파·폭을 살짝 밝힌다(contactFrame 강조)
+  update(samples, camPos, speeds, boost) {
+    const M = this.M;
+    if (!samples || samples.length < 2) { this.mesh.visible = false; this.last = null; return; }
+    const bt = Math.max(0, Math.min(1, boost || 0));
+    const cR = 0.78 + 0.22 * bt, cG = 1.0 - 0.06 * bt, cB = 0.12 + 0.55 * bt;    // 라임 → 밝은 골드빛
+    const wK = 1 + 0.30 * bt, aK = 1 + 0.55 * bt;
+    let aMax = 0;
+    const n = samples.length;
+    const sm = samples.map(p => p.clone());
+    for (let i = 1; i < n - 1; i++) {
+      sm[i].copy(samples[i - 1]).multiplyScalar(0.25).addScaledVector(samples[i], 0.5).addScaledVector(samples[i + 1], 0.25);
+    }
+    const curve = new THREE.CatmullRomCurve3(sm, false, "centripetal", 0.5);
+    const tan = new THREE.Vector3(), view = new THREE.Vector3(), side = new THREE.Vector3(), p = new THREE.Vector3();
+    const spdAt = (u) => {
+      if (!speeds) return 1;
+      const fi = u * (n - 1), i0 = Math.min(n - 1, Math.floor(fi)), i1 = Math.min(n - 1, i0 + 1), fu = fi - i0;
+      return speeds[i0] * (1 - fu) + speeds[i1] * fu;
+    };
+    for (let i = 0; i < M; i++) {
+      const u = i / (M - 1);
+      curve.getPoint(u, p); this._res[i].copy(p);
+      curve.getTangent(u, tan).normalize();
+      view.copy(camPos).sub(p).normalize();
+      side.crossVectors(tan, view);
+      if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
+      side.normalize();
+      const v = Math.max(0, Math.min(1, spdAt(u)));
+      const accel = 0.16 + 0.84 * Math.pow(v, 1.25);              // 속도 → 가속감(느린 구간 감쇠)
+      const w = this.width * (0.16 + 0.84 * Math.pow(u, 0.8)) * (0.35 + 0.75 * accel) * wK;
+      const a = Math.min(1, this.alphaHead * Math.min(1, Math.max(0, u / 0.42)) * (0.25 + 0.75 * accel) * aK);
+      if (a > aMax) aMax = a;
+      const o = i * 2;
+      this.pos[o * 3 + 0] = p.x - side.x * w * 0.5; this.pos[o * 3 + 1] = p.y - side.y * w * 0.5; this.pos[o * 3 + 2] = p.z - side.z * w * 0.5;
+      const o2 = (i * 2 + 1);
+      this.pos[o2 * 3 + 0] = p.x + side.x * w * 0.5; this.pos[o2 * 3 + 1] = p.y + side.y * w * 0.5; this.pos[o2 * 3 + 2] = p.z + side.z * w * 0.5;
+      for (const k of [o, o2]) {
+        this.col[k * 4 + 0] = cR; this.col[k * 4 + 1] = cG; this.col[k * 4 + 2] = cB; this.col[k * 4 + 3] = a;
+      }
+    }
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.color.needsUpdate = true;
+    this.mesh.visible = true;
+    this.last = { boost: bt, color: [cR, cG, cB], alphaMax: aMax, widthScale: wK };
+  }
+  hide() { this.mesh.visible = false; this.last = null; }
+}
+
+// ── 실제 규격 비율 코트 (베이스라인 x=0 · 센터마크 z=0 · 코트 안쪽 +X) ──────────
+function buildCourt(gy) {
+  const g = new THREE.Group();
+  const yLine = gy + 0.004;
+  const flat = (x0, x1, z0, z1, color, opacity, y, order) => {
+    const w = (x1 - x0) * U, d = (z1 - z0) * U;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set((x0 + x1) / 2 * U, y, (z0 + z1) / 2 * U);
+    m.renderOrder = order || 3;
+    g.add(m);
+    return m;
+  };
+  const C = COURT_M;
+  // 아주 옅은 바닥 그리드(깊이감용)
+  const grid = new THREE.GridHelper(34 * U, 68, 0x31435a, 0x16202c);
+  grid.material.transparent = true; grid.material.opacity = 0.22; grid.material.depthWrite = false; grid.material.toneMapped = false;
+  grid.position.set(0, gy + 0.001, 0); g.add(grid);
+
+  // ── 강조 3요소: 베이스라인(두께 강조) · 센터마크 · 듀스 사이드라인 (선명한 흰색) ──
+  flat(-C.baselineW / 2, C.baselineW / 2, -C.doublesHalf, C.doublesHalf, 0xffffff, 0.98, yLine + 0.004, 6);      // 베이스라인 (10 cm 폭)
+  flat(0, C.centerMarkLen, -C.centerMarkW / 2, C.centerMarkW / 2, 0xffffff, 0.98, yLine + 0.004, 6);           // 센터마크 (10×5 cm)
+  flat(0, C.halfLen, C.singlesHalf - C.lineW / 2, C.singlesHalf + C.lineW / 2, 0xffffff, 0.95, yLine + 0.003, 5); // 듀스 사이드라인(z=+4.115 m)
+
+  // ── 보조 라인(같은 실제 비율, 은은하게): 애드 사이드라인 · 복식 사이드라인 · 서비스라인 · 센터서비스라인 · 네트 ──
+  flat(0, C.halfLen, -C.singlesHalf - C.lineW / 2, -C.singlesHalf + C.lineW / 2, 0xdbe6f5, 0.42, yLine, 4);
+  flat(0, C.halfLen, C.doublesHalf - C.lineW / 2, C.doublesHalf + C.lineW / 2, 0xdbe6f5, 0.34, yLine, 4);
+  flat(0, C.halfLen, -C.doublesHalf + C.lineW / 2, -C.doublesHalf - C.lineW / 2 + 0.0001, 0xdbe6f5, 0.34, yLine, 4);
+  flat(C.serviceFromBaseline - C.lineW / 2, C.serviceFromBaseline + C.lineW / 2, -C.singlesHalf, C.singlesHalf, 0xdbe6f5, 0.42, yLine, 4);
+  flat(C.serviceFromBaseline, C.halfLen, -C.lineW / 2, C.lineW / 2, 0xdbe6f5, 0.42, yLine, 4);
+  flat(C.halfLen - 0.03, C.halfLen + 0.03, -6.40, 6.40, 0xdbe6f5, 0.30, yLine, 4);
+
+  // 이동형 접지 그림자
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const x = c.getContext("2d");
+  const rg = x.createRadialGradient(64, 64, 4, 64, 64, 62);
+  rg.addColorStop(0, "rgba(0,0,0,0.62)"); rg.addColorStop(0.55, "rgba(0,0,0,0.28)"); rg.addColorStop(1, "rgba(0,0,0,0)");
+  x.fillStyle = rg; x.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.9), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.85 }));
+  shadowMesh.rotation.x = -Math.PI / 2; shadowMesh.position.y = gy + 0.002; shadowMesh.renderOrder = 1;
+  g.add(shadowMesh);
+  return g;
+}
+
+// ── 시점/프레이밍 (v3.1: 프레임별 동적 프레이밍 — 인체·라켓·베이스라인이 화면 세로의 65~72%) ──
+const TARGET_FILL = 0.70;                 // 기본 프레이밍: 콘텐츠(지면→머리/라켓 최상단)가 화면 H의 70%
+const fit = { target: new THREE.Vector3(0, 0.65, 0), dist: 12, frames: null, cache: null };
+
+const FIT_STEP = 10;                       // v4.0: fit cache on the 100Hz-equivalent grid (dense frame / 10)
+function buildFitPoints() {
+  const out = [];
+  for (let g = 0; g * FIT_STEP <= motion.N; g++) {
+    const fr = motion.frames[g * FIT_STEP]; const a = [];
+    for (let k = 0; k < 33; k++) a.push(v3(fr.pts[k]));
+    a.push(new THREE.Vector3(fr.pts[0].x, fr.pts[0].y + 0.26, fr.pts[0].z));   // 두상 꼭대기 여유
+    const h = fr.racket.head, R = 0.30;                                          // 라켓 후프 반경 여유
+    a.push(new THREE.Vector3(h[0] + R, h[1], h[2]), new THREE.Vector3(h[0] - R, h[1], h[2]),
+      new THREE.Vector3(h[0], h[1] + R, h[2]), new THREE.Vector3(h[0], h[1] - R, h[2]),
+      new THREE.Vector3(h[0], h[1], h[2] + R), new THREE.Vector3(h[0], h[1], h[2] - R));
+    // 베이스라인(지면 기준): 골반 z 주변
+    const hz = (fr.pts[23].z + fr.pts[24].z) / 2;
+    for (const dz of [-0.5, 0, 0.5]) a.push(new THREE.Vector3(0, groundY + 0.02, hz + dz));
+    a.push(new THREE.Vector3(0.22, groundY + 0.02, hz));
+    out.push(a);
+  }
+  fit.frames = out;
+  fit.cache = null;
+}
+
+function safeRect() {
+  const W = state.size.w, H = state.size.h;
+  if (state.clean) return { l: 10, t: 10, r: W - 10, b: H - 10 };
+  const hud = hudEl.getBoundingClientRect(), dock = dockEl.getBoundingClientRect(), ang = anglesEl.getBoundingClientRect();
+  let l = 10, t = 10, r = W - 10, b = H - 10;
+  if (W >= 640) {
+    l = Math.max(12, hud.right + 14);
+    t = Math.max(12, Math.min(hud.bottom, ang.bottom) + 4);
+    b = Math.min(H - 12, dock.top - 6);
+  } else {
+    t = Math.max(10, Math.max(hud.bottom, ang.bottom) + 6);
+    b = Math.min(H - 10, dock.top - 6);
+    l = 8; r = W - 8;
+  }
+  if (b - t < 120) { t = 10; b = H - 10; }
+  const pad = 12;
+  return { l: l + pad, t: t + pad, r: r - pad, b: b - pad };
+}
+
+// 목표 콘텐츠 박스: safe 안에서 세로 = TARGET_FILL*H(단 safe 높이의 98.5% 이내), 가로 = safe 폭
+function fitBox() {
+  const safe = safeRect(); const H = state.size.h;
+  const safeH = safe.b - safe.t;
+  const fillH = Math.min(EMBED ? 0.88 : TARGET_FILL, (safeH / H) * 0.985);   // 3.2 임베드(작은 박스)에서는 더 크게
+  const wantH = fillH * H;
+  const cy = (safe.t + safe.b) / 2;
+  return { l: safe.l, r: safe.r, t: cy - wantH / 2, b: cy + wantH / 2, fillH };
+}
+
+function solveFitFrame(f, az, el, box) {
+  const W = state.size.w, H = state.size.h;
+  const camDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+  const right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az));
+  const upV = new THREE.Vector3().crossVectors(right, camDir.clone().negate()).normalize();
+  const nx0 = (box.l / W) * 2 - 1, nx1 = (box.r / W) * 2 - 1;
+  const ny1 = 1 - (box.t / H) * 2, ny0 = 1 - (box.b / H) * 2;
+  const pts = fit.frames[f];
+  let cx = 0, cy = 0, cz = 0; for (const p of pts) { cx += p.x; cy += p.y; cz += p.z; }
+  cx /= pts.length; cy /= pts.length; cz /= pts.length;
+  const target = new THREE.Vector3(cx, cy, cz);
+  let d = 14;
+  for (let it = 0; it < 9; it++) {
+    camera.position.copy(target).addScaledVector(camDir, d);
+    camera.lookAt(target); camera.updateMatrixWorld(true);
+    let xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+    for (const p of pts) {
+      _v.copy(p).project(camera);
+      if (_v.x < xmin) xmin = _v.x; if (_v.x > xmax) xmax = _v.x;
+      if (_v.y < ymin) ymin = _v.y; if (_v.y > ymax) ymax = _v.y;
+    }
+    const s = Math.max((xmax - xmin) / (nx1 - nx0), (ymax - ymin) / (ny1 - ny0));
+    const bcx = (xmin + xmax) / 2, bcy = (ymin + ymax) / 2;
+    const ccx = (nx0 + nx1) / 2, ccy = (ny0 + ny1) / 2;
+    const halfH = d * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
+    target.addScaledVector(right, (bcx - ccx) * halfW);
+    target.addScaledVector(upV, (bcy - ccy) * halfH);
+    d *= s;
+    if (Math.abs(s - 1) < 0.002) break;
+  }
+  return { d, target };
+}
+
+// v4.1 시간 스무딩(C²): fit 캐시를 100Hz 격자로 두지 않고 연속 시간 fc = f / FIT_STEP 에서 평가.
+//  · d(fc)  : 노트별 거리 캐시의 자연 3차 스플라인(연속 2차 미분)
+//  · env    : 노트별 ±2 포락선(고정 배열) — 가우시안 가중(w(fc)) 합이라 fc에 대해 C∞
+//  · target : 같은 가우시안 가중 합(C∞).  (v4.0은 Math.round(f/10)로 10ms 계단이었다)
+function fitSplineMoments(y) {
+  const L = y.length, M = new Float64Array(L);
+  if (L < 3) return M;
+  const nu = L - 2, cp = new Float64Array(nu);
+  cp[0] = 0.25;
+  let prev = (6 * (y[2] - 2 * y[1] + y[0])) / 4; M[1] = prev;
+  for (let i = 1; i < nu; i++) {
+    const den = 4 - cp[i - 1]; cp[i] = 1 / den;
+    prev = (6 * (y[i + 2] - 2 * y[i + 1] + y[i]) - prev) / den; M[i + 1] = prev;
+  }
+  for (let i = nu - 2; i >= 0; i--) M[i + 1] -= cp[i] * M[i + 2];
+  return M;
+}
+function fitSplineEval(y, M, x) {
+  const L = y.length;
+  const xx = Math.max(0, Math.min(L - 1, x));
+  let i = Math.floor(xx); if (i > L - 2) i = L - 2;
+  const u = xx - i, u1 = 1 - u;
+  return u1 * y[i] + u * y[i + 1] + ((u1 * u1 * u1 - u1) * M[i] + (u * u * u - u) * M[i + 1]) / 6;
+}
+function fitParamsAt(f) {
+  const c = fit.cache, arr = c.arr, N = arr.length - 1;      // cache knots = 100 Hz grid (f / FIT_STEP)
+  const fc = Math.max(0, Math.min(N, f / FIT_STEP));          // continuous knot coordinate — no rounding step
+  const K = 16, sig = 2.6;                                    // Gaussian tail cut at 1e-8 → no cutoff step
+  const g0 = Math.max(0, Math.ceil(fc - K)), g1 = Math.min(N, Math.floor(fc + K));
+  let sw = 0, sd = 0; const tv = new THREE.Vector3();
+  for (let g = g0; g <= g1; g++) {
+    const w = Math.exp(-0.5 * ((g - fc) / sig) ** 2);
+    sd += w * c.env[g]; sw += w;
+    tv.addScaledVector(arr[g].target, w);
+  }
+  return { d: Math.max(fitSplineEval(c.dArr, c.spD, fc), sd / sw), target: tv.divideScalar(sw) };
+}
+
+function fitCamera() {
+  if (!fit.frames || !camera) return;
+  // 3.3: 좌우 반전(거울) — 반대쪽(+Z ↔ −Z)에서 보도록 방위각을 π만큼 돌린다
+  const azEff = state.mirror ? state.az + Math.PI : state.az;
+  if (state.lock) {
+    const az0 = azEff, el0 = state.el;
+    const dir = new THREE.Vector3(Math.sin(az0) * Math.cos(el0), Math.sin(el0), Math.cos(az0) * Math.cos(el0));
+    camera.position.copy(state.lock.p).addScaledVector(dir, state.lock.dist);
+    camera.lookAt(state.lock.p);
+    camera.updateMatrixWorld(true);
+    state.camTarget.copy(state.lock.p); state.camDist = state.lock.dist;
+    return;
+  }
+  const f = Math.max(0, Math.min(motion.N, state.frame));      // v4.1: continuous virtual frame — no integer rounding
+  let p;
+  if (state.fastFit) {
+    p = solveFitFrame(Math.max(0, Math.min(fit.frames.length - 1, Math.round(f / FIT_STEP))), azEff, state.el, fitBox());
+  } else {
+    const key = [azEff.toFixed(4), state.el.toFixed(4), state.size.w, state.size.h, state.clean ? 1 : 0].join("|");
+    if (!fit.cache || fit.cache.key !== key) {
+      const box = fitBox();
+      const arr = [];
+      for (let g = 0; g < fit.frames.length; g++) arr.push(solveFitFrame(g, azEff, state.el, box));
+      const L = arr.length, dArr = new Float64Array(L), env = new Float64Array(L);
+      for (let g = 0; g < L; g++) dArr[g] = arr[g].d;
+      for (let g = 0; g < L; g++) { let e = 0; for (let h = Math.max(0, g - 2); h <= Math.min(L - 1, g + 2); h++) e = Math.max(e, dArr[h]); env[g] = e; }
+      fit.cache = { key, arr, dArr, env, spD: fitSplineMoments(dArr) };
+    }
+    p = fitParamsAt(f);
+  }
+  fit.target.copy(p.target); fit.dist = p.d;
+  const az = azEff, el = state.el;
+  const camDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+  const right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az));
+  const upV = new THREE.Vector3().crossVectors(right, camDir.clone().negate()).normalize();
+  // 3.3: 겹쳐 보기 자동 정렬이 켜져 있으면 — 고정 거리(dFixed)로 표준 피규어의 월드 크기를 일정하게 유지하고,
+  //       매 프레임 엉덩이 중심 x · 발바닥 y가 목표(cx, footY)에 오도록 카메라 목표만 민다.
+  if (state.alignCfg) {
+    const A = state.alignCfg;
+    const dA = Math.max(0.5, A.dFixed);
+    camera.position.copy(p.target).addScaledVector(camDir, dA);
+    camera.lookAt(p.target);
+    camera.updateMatrixWorld(true);
+    const frA = motion.sampleFrame(f);
+    const projA = qq => { _v.copy(qq).project(camera); return { x: _v.x * 0.5 + 0.5, y: -_v.y * 0.5 + 0.5 }; };
+    const hipA = projA(new THREE.Vector3((frA.pts[23].x + frA.pts[24].x) / 2, (frA.pts[23].y + frA.pts[24].y) / 2, (frA.pts[23].z + frA.pts[24].z) / 2));
+    const fLA = projA(new THREE.Vector3(frA.pts[27].x, groundY, frA.pts[27].z));
+    const fRA = projA(new THREE.Vector3(frA.pts[28].x, groundY, frA.pts[28].z));
+    const botA = Math.max(fLA.y, fRA.y);
+    const halfHA = dA * Math.tan(camera.fov * D2R / 2), halfWA = halfHA * camera.aspect;
+    const tA = p.target.clone()
+      .addScaledVector(right, 2 * (hipA.x - A.cx) * halfWA)
+      .addScaledVector(upV, 2 * (A.footY - botA) * halfHA);
+    state.camTarget.copy(tA); state.camDist = dA;
+    camera.position.copy(tA).addScaledVector(camDir, dA);
+    camera.lookAt(tA);
+    camera.updateMatrixWorld(true);
+    return;
+  }
+  const dZ = p.d / state.zoom;
+  const halfH = dZ * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
+  const tFinal = p.target.clone().addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
+  state.camTarget.copy(tFinal); state.camDist = dZ;
+  camera.position.copy(tFinal).addScaledVector(camDir, dZ);
+  camera.lookAt(tFinal);
+  camera.updateMatrixWorld(true);
+}
+
+function resize() {
+  const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  state.size = { w, h, dpr };
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(w, h, false);
+  if (shutter2d) {
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (shutter2d.width !== pw || shutter2d.height !== ph) { shutter2d.width = pw; shutter2d.height = ph; }
+    shCtx = shutter2d.getContext("2d");
+  }
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  fitCamera();
+  state.dirty = true;
+}
+
+function projectPoint(p) {
+  _v.copy(p).project(camera);
+  return { x: (_v.x * 0.5 + 0.5) * state.size.w, y: (-_v.y * 0.5 + 0.5) * state.size.h, z: _v.z };
+}
+
+// ── 오버레이(SVG + 라벨) ─────────────────────────────────────────────────────
+const labelPool = [];
+function getLabel(i) {
+  if (!labelPool[i]) {
+    const el = document.createElement("div");
+    el.className = "callout";
+    labelsEl.appendChild(el);
+    labelPool[i] = el;
+  }
+  return labelPool[i];
+}
+function resolveAnchor(spec, fr, ballPos) {
+  if (typeof spec === "number") return v3(fr.pts[spec]);
+  if (spec.mid) {
+    const a = fr.pts[spec.mid[0]], b = fr.pts[spec.mid[1]];
+    return new THREE.Vector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+  }
+  if (spec.ball) return ballPos.clone();
+  if (spec.racket) {   // v2.3: 라켓 헤드 중심 대신 후프 위(샤프트 연장 0.44) — 콜아웃 도트·리더가 라켓 면을 가리지 않는다
+    const hd = fr.racket.head, sh = fr.racket.shaft;
+    return new THREE.Vector3(hd[0] + sh[0] * 0.44, hd[1] + sh[1] * 0.44, hd[2] + sh[2] * 0.44);
+  }
+  return new THREE.Vector3();
+}
+function rectOverlap(a, b) {
+  const w = Math.min(a.r, b.r) - Math.max(a.l, b.l);
+  const h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+function edgePoint(cx, cy, w, h, tx, ty) {
+  const dx = tx - cx, dy = ty - cy;
+  if (!dx && !dy) return { x: cx, y: cy };
+  const sx = dx !== 0 ? (w / 2) / Math.abs(dx) : 1e9;
+  const sy = dy !== 0 ? (h / 2) / Math.abs(dy) : 1e9;
+  const s = Math.min(sx, sy);
+  return { x: cx + dx * s, y: cy + dy * s };
+}
+
+function updateOverlay(fr, ballPos, stage) {
+  if (state.clean) {
+    svgLines.innerHTML = ""; svgRings.innerHTML = ""; svgCall.innerHTML = "";
+    for (const el of labelPool) el.style.display = "none";
+    return;
+  }
+  const W = state.size.w, H = state.size.h;
+  const k = Math.max(0.72, Math.min(1.55, Math.min(W, H) / 440));
+  const pxU = (H / 2) / (Math.max(0.1, state.camDist) * Math.tan(camera.fov * D2R / 2));
+  const safe = safeRect();
+  const bounds = { l: safe.l, t: safe.t, r: safe.r, b: safe.b };
+  const lines = [], rings = [], calls = [];
+
+  if (stage.bones) {
+    for (const [a, b] of stage.bones) {
+      const pa = projectPoint(v3(fr.pts[a])), pb = projectPoint(v3(fr.pts[b]));
+      lines.push(`<line x1="${pa.x.toFixed(1)}" y1="${pa.y.toFixed(1)}" x2="${pb.x.toFixed(1)}" y2="${pb.y.toFixed(1)}" stroke="${LIME_HEX}" stroke-width="${(5.4 * k).toFixed(1)}" stroke-linecap="round" opacity="0.96" filter="url(#glow)"/>`);
+    }
+    const set = new Set();
+    for (const [a, b] of stage.bones) { set.add(a); set.add(b); }
+    for (const j of set) {
+      const p = projectPoint(v3(fr.pts[j]));
+      lines.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${(3.2 * k).toFixed(1)}" fill="#f7ffd4" stroke="${LIME_HEX}" stroke-width="${(1.3 * k).toFixed(1)}"/>`);
+    }
+  }
+
+  // v2.3: CONTACT 선버스트(라켓 헤드 위 노란 원·광선·글로우) 제거 — 라켓 프레임·스트링 면이 그대로 보인다
+  // 3.3: 착지(LAND)·드롭 등 남아 있던 큰 라임 원(#ovRings)도 모두 제거 — 작은 텍스트 배지와 지시선만 남긴다
+  //      (#ovRings 에는 어떤 원도 그리지 않는다 — rings 0개)
+
+  const list = stage.callouts || [];
+  const c11 = fr.pts[11], c12 = fr.pts[12], c23 = fr.pts[23], c24 = fr.pts[24];
+  const bodyC = projectPoint(new THREE.Vector3((c11.x + c12.x + c23.x + c24.x) / 4, (c11.y + c12.y + c23.y + c24.y) / 4, (c11.z + c12.z + c23.z + c24.z) / 4));
+  const avoid = [];
+  if (stage.bones) {
+    for (const [a, b2] of stage.bones) {
+      for (const j of [a, b2]) { const p = projectPoint(v3(fr.pts[j])); avoid.push({ x: p.x, y: p.y, r: 7 * k }); }
+    }
+  }
+  // 3.3: 링을 그리지 않으므로 링 자리 회피도 하지 않는다(배지·지시선만 몸/라켓을 피해 배치)
+  if (fr.racket && fr.racket.head) {
+    const hd = new THREE.Vector3(fr.racket.head[0], fr.racket.head[1], fr.racket.head[2]);
+    const gp = new THREE.Vector3(fr.racket.grip[0], fr.racket.grip[1], fr.racket.grip[2]);
+    const mid = hd.clone().add(gp).multiplyScalar(0.5);
+    const pr = projectPoint(hd), pg = projectPoint(gp), pm = projectPoint(mid);
+    avoid.push({ x: pr.x, y: pr.y, r: 0.36 * pxU });
+    avoid.push({ x: pg.x, y: pg.y, r: 0.22 * pxU });
+    avoid.push({ x: pm.x, y: pm.y, r: 0.22 * pxU });
+  }
+  const placed = [];
+  const items = list.map((c, i) => {
+    const el = getLabel(i);
+    el.textContent = c.text;
+    el.style.display = "block";
+    const pa = projectPoint(resolveAnchor(c.at, fr, ballPos));
+    return { el, spec: c, ax: pa.x, ay: pa.y, w: el.offsetWidth, h: el.offsetHeight, ring: (c.ringU || 0) * pxU, i };
+  });
+  for (const it of items) avoid.push({ x: it.ax, y: it.ay, r: it.ring + 8 * k });
+  const hitsCircle = (rect, c) => rect.l < c.x + c.r && rect.r > c.x - c.r && rect.t < c.y + c.r && rect.b > c.y - c.r;
+  const order = items.slice().sort((p, q) => q.ring - p.ring);
+  for (const it of order) {
+    const baseAng = Math.atan2(it.ay - bodyC.y, it.ax - bodyC.x);
+    let best = null;
+    const offs = [0, -24, 24, -50, 50, -80, 80, -115, 115, 150, -150, 180];
+    for (let oi = 0; oi < offs.length; oi++) {
+      const a = baseAng + offs[oi] * D2R;
+      const gap = it.ring + 14 * k;
+      const reach = gap + Math.abs(Math.cos(a)) * it.w / 2 + Math.abs(Math.sin(a)) * it.h / 2;
+      const cx = it.ax + Math.cos(a) * reach, cy = it.ay + Math.sin(a) * reach;
+      const rect = { l: cx - it.w / 2, t: cy - it.h / 2, r: cx + it.w / 2, b: cy + it.h / 2 };
+      let out = 0;
+      out += Math.max(0, bounds.l - rect.l) + Math.max(0, rect.r - bounds.r) + Math.max(0, bounds.t - rect.t) + Math.max(0, rect.b - bounds.b);
+      let overlap = 0;
+      for (const p of placed) overlap += rectOverlap(rect, p);
+      let cover = 0;
+      for (const av of avoid) if (hitsCircle(rect, av)) cover += 1;
+      const score = out * 80 + overlap * 4 + cover * 900 + Math.abs(offs[oi]) * 0.6 + oi;
+      if (!best || score < best.score) best = { score, cx, cy, rect, a };
+      if (out === 0 && overlap === 0 && cover === 0 && Math.abs(offs[oi]) <= 30) break;
+    }
+    let cx = best.cx, cy = best.cy;
+    cx = Math.max(bounds.l + it.w / 2, Math.min(bounds.r - it.w / 2, cx));
+    cy = Math.max(bounds.t + it.h / 2, Math.min(bounds.b - it.h / 2, cy));
+    const rect = { l: cx - it.w / 2, t: cy - it.h / 2, r: cx + it.w / 2, b: cy + it.h / 2 };
+    placed.push(rect);
+    it.el.style.transform = `translate(${(cx - it.w / 2).toFixed(1)}px, ${(cy - it.h / 2).toFixed(1)}px)`;
+    const e = edgePoint(cx, cy, it.w, it.h, it.ax, it.ay);
+    calls.push(`<line x1="${e.x.toFixed(1)}" y1="${e.y.toFixed(1)}" x2="${it.ax.toFixed(1)}" y2="${it.ay.toFixed(1)}" stroke="${LIME_HEX}" stroke-width="${(1.5 * k).toFixed(1)}" opacity="0.92"/>`);
+    calls.push(`<circle cx="${it.ax.toFixed(1)}" cy="${it.ay.toFixed(1)}" r="${(2.8 * k).toFixed(1)}" fill="${LIME_HEX}"/>`);
+  }
+  for (let i = items.length; i < labelPool.length; i++) labelPool[i].style.display = "none";
+
+  svgLines.innerHTML = lines.join("");
+  svgRings.innerHTML = rings.join("");
+  svgCall.innerHTML = calls.join("");
+}
+
+// ── UI ───────────────────────────────────────────────────────────────────────
+function stageIndexForFrame(f) {
+  // v3.7: 정수 range [a, b] 를 연속 가상 프레임에서 [a, b+1) 로 덮는다 —
+  //       이전 f >= a && f <= b 는 재생 중 b 와 b+1 사이 소수 프레임이 모든 range 를 빠져나가 finish(5/5)로 튀었다.
+  for (let i = 0; i < STAGES.length; i++) {
+    const [a, b] = STAGES[i].range;
+    if (f >= a && f < b + 1) return i;
+  }
+  return STAGES.length - 1;
+}
+let lastUIStage = -1;
+function updateStageUI(idx) {
+  if (idx === lastUIStage) return;
+  lastUIStage = idx;
+  const st = STAGES[idx];
+  document.getElementById("badge").textContent = String(st.num);
+  document.getElementById("stageTitle").textContent = st.en;
+  const koEl = document.getElementById("stageKo");
+  if (koEl) koEl.textContent = st.ko || "";
+  document.getElementById("stageDesc").textContent = st.desc;
+  Array.from(dotsEl.children).forEach((el, i) => el.classList.toggle("on", i === idx));
+  Array.from(chipsEl.children).forEach((el, i) => el.classList.toggle("on", i === idx));
+}
+function buildChips() {
+  chipsEl.innerHTML = "";
+  dotsEl.innerHTML = STAGES.map(() => "<i></i>").join("");
+  STAGES.forEach((st, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = `<b>${st.num}</b>${st.en}`;
+    b.addEventListener("click", () => { setStage(i); });
+    chipsEl.appendChild(b);
+  });
+  lastUIStage = -1;
+}
+function updateTransportUI() {
+  playBtn.textContent = state.playing ? "❚❚" : "▶";
+  Array.from(speedsEl.children).forEach(el => el.classList.toggle("on", Math.abs(parseFloat(el.dataset.speed) - state.speed) < 1e-6));
+  scrubEl.value = (Math.round(state.frame * 100) / 100).toFixed(2);
+  const tt = state.frame / (motion ? motion.fps : 1000);
+  timeEl.textContent = tt.toFixed(5) + " s";                   // v4.1: live floating-point readout (10 µs)
+  timeEl.title = "t = " + tt.toFixed(5) + " s · virtual frame " + state.frame.toFixed(2) + " / " + (motion ? motion.N : 0);
+}
+function setPresetActive(key) {
+  state.preset = key;
+  Array.from(anglesEl.children).forEach(el => el.classList.toggle("on", el.dataset.preset === key));
+}
+function clearPresetActive() { state.preset = null; Array.from(anglesEl.children).forEach(el => el.classList.remove("on")); }
+
+function setStage(i) {
+  i = Math.max(0, Math.min(STAGES.length - 1, i));
+  state.playing = false; holdLeft = 0; state.frame = STAGES[i].frame; state.dirty = true;
+  renderNow();
+}
+function setFrame(f) {
+  holdLeft = 0;
+  state.frame = Math.max(0, Math.min(motion ? motion.N : 0, f));
+  state.dirty = true;
+}
+
+// ── 렌더 ─────────────────────────────────────────────────────────────────────
+const camPosTmp = new THREE.Vector3();
+
+// v4.2 — 180° shutter motion blur: how many sub-frames and how wide (virtual frames) for the current playback speed.
+//   real-time 60 fps frame step = motion.fps * speed / 60 virtual frames; a 180° shutter exposes half of that step.
+//   0.15× / 0.25×: crisp (1 / 2 sub-frames) · 0.5×: 4 sub-frames · 1.0×: 14 sub-frames.
+function shutterPlan() {
+  if (!state.shutter || !motion) return { n: 1, winVF: 0 };
+  const sp = state.speed;
+  const adv = motion.fps * sp / 60.0;            // virtual frames advanced per displayed 60 fps frame
+  const win = 0.5 * adv;                          // 180° shutter
+  if (sp >= 0.9) return { n: 14, winVF: win };
+  if (sp >= 0.45) return { n: 4, winVF: win };
+  if (sp >= 0.2) return { n: 2, winVF: win };
+  return { n: 1, winVF: 0 };
+}
+
+function renderNow() {
+  if (!state.ready) return;
+  // v2.1: SwiftShader WebGL 컨텍스트가 순간적으로 손실된 동안에도 리그 포즈·오버레이·측정치는 계속 갱신한다(GL 그리기만 건너뜀)
+  //       → 검증 중 stale 포즈를 읽지 않는다.
+  if (state.glLost) { renderSceneAt(state.frame, true); return; }
+  const plan = shutterPlan();
+  state.shutterInfo = { enabled: !!state.shutter, speed: state.speed, samples: plan.n, shutterDeg: plan.n > 1 ? 180 : 0, windowVF: +plan.winVF.toFixed(3), windowMs: +(plan.winVF).toFixed(3) };
+  if (plan.n <= 1 || !shCtx) {
+    if (shCtx) shCtx.clearRect(0, 0, shutter2d.width, shutter2d.height);
+    renderSceneAt(state.frame, true);
+    return;
+  }
+  // accumulate plan.n sub-frames spanning [f - win/2, f + win/2] (equal weights 1/n) on the 2D overlay canvas
+  const f0 = state.frame;
+  const pw = shutter2d.width, ph = shutter2d.height;
+  shCtx.setTransform(1, 0, 0, 1, 0, 0);
+  shCtx.globalCompositeOperation = "source-over";
+  shCtx.globalAlpha = 1;
+  shCtx.clearRect(0, 0, pw, ph);
+  shCtx.globalCompositeOperation = "lighter";
+  shCtx.globalAlpha = 1 / plan.n;
+  for (let i = 0; i < plan.n; i++) {
+    const fi = Math.max(0, Math.min(motion.N, f0 + plan.winVF * ((i + 0.5) / plan.n - 0.5)));
+    renderSceneAt(fi, false);
+    shCtx.drawImage(canvas, 0, 0, pw, ph);
+  }
+  shCtx.globalAlpha = 1;
+  shCtx.globalCompositeOperation = "source-over";
+  // center frame for DOM overlays / readout (gl canvas underneath is hidden by the 2D accumulation while shutter is on)
+  renderSceneAt(f0, true);
+  // keep the accumulated image on top: re-draw is not needed (2D canvas is a sibling above #gl)
+}
+
+// ── v3.5 서브 전용: 공 추적 시선 (READY → TOSS → TROPHY → DROP → CONTACT) + 코트 시선으로 C² 블렌드 아웃 ──────────
+//  · READY(f0)·TOSS(f410)·TROPHY(f960)·DROP(f1256)·CONTACT(f1420)에서 머리 정면이 실제 렌더된 공(fr.ball)을 향한다.
+//  · 흉추 프레임(fr.frame의 chestUp·shoRight) 기준 목 yaw ±85° · 상 +50° · 하 −45° 클램프 — 목이 어깨를 뚫거나 튀지 않는다.
+//    (실측 모캡 머리 스스로 트로피에서 흉추 yaw −84°까지 돌아가므로 한계 85°는 모캡이 실제로 쓴 가동범위다.)
+//  · v3.6: 7종 전체로 확장 — 들어오는 공 추적(READY→CONTACT) → CONTACT 후 조용한 눈(quiet-eye) 홀드 110ms →
+//    FOLLOW-THROUGH/FINISH 구간에서 상대 코트(+X, 살짝 아래) 시선으로 smootherstep(C²) 블렌드 아웃.
+//    서브도 같은 홀드(110ms)를 거친 뒤 코트 시선으로 블렌드한다. (v3.4에서 지운 v3.1 '+X 수평 고정 덮어쓰기'와 무관:
+//    READY~CONTACT의 목표는 항상 공이다.)
+const SERVE_GAZE = { yawMax: 85, upMax: 50, downMax: 45, neckShare: 0.40, holdMs: 110, blendMinMs: 160 };
+const _sgCourt = new THREE.Vector3(1, -0.10, 0).normalize();
+const _sgHead = new THREE.Vector3(), _sgBall = new THREE.Vector3(), _sgD = new THREE.Vector3();
+const _sgF = new THREE.Vector3(), _sgR = new THREE.Vector3(), _sgU = new THREE.Vector3();
+const _sgUp = new THREE.Vector3(0, 1, 0), _sgCurFwd = new THREE.Vector3(), _sgCurRight = new THREE.Vector3(), _sgTgtRight = new THREE.Vector3(), _sgCross = new THREE.Vector3();
+const _sgRestRight = new THREE.Vector3(); let _sgRestHeadQInv = null;
+const _sgQ = new THREE.Quaternion(), _sgQ0 = new THREE.Quaternion(), _sgQDes = new THREE.Quaternion(), _sgQA = new THREE.Quaternion(), _sgQR = new THREE.Quaternion();
+const _sgQDelta = new THREE.Quaternion(), _sgQNeck = new THREE.Quaternion(), _sgI = new THREE.Quaternion();
+const _sgN0 = new THREE.Quaternion(), _sgH0 = new THREE.Quaternion(), _sgN1 = new THREE.Quaternion(), _sgH1 = new THREE.Quaternion(), _sgSp = new THREE.Quaternion(), _sgTmpQ = new THREE.Quaternion();
+const _sgD2 = new THREE.Vector3();
+function smootherstep01(a, b, x) { if (a === b) return x >= b ? 1 : 0; const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * t * (t * (t * 6 - 15) + 10); }
+function serveGazeSlerpDir(out, a, b, t) {          // 단위 방향 구면 보간 (t=0 → a, 1 → b)
+  const d = Math.max(-1, Math.min(1, a.dot(b)));
+  if (d > 0.99999) return out.copy(a).lerp(b, t).normalize();
+  const om = Math.acos(d), so = Math.sin(om);
+  const wa = Math.sin((1 - t) * om) / so, wb = Math.sin(t * om) / so;
+  return out.copy(a).multiplyScalar(wa).addScaledVector(b, wb).normalize();
+}
+function applyServeGaze(rig, fr, f) {
+  if (!rig || !rig.bones || !rig.bones.head || !rig.bones.neck_01 || !rig.rest || !rig.rest.head) return;
+  const S = motion.meta && motion.meta.stages;
+  if (!S || S.contact === undefined) return;          // 단계 키(contact·finish)가 있는 7종 전체
+  const fC = S.contact, fF = S.finish === undefined ? S.contact + 30 : S.finish;
+  // v3.6: CONTACT 후 110ms 조용한 눈 홀드 → FINISH(최소 홀드+160ms)까지 smootherstep 블렌드 아웃
+  const holdF = fC + Math.round((SERVE_GAZE.holdMs / 1000) * motion.fps);
+  const blendEnd = Math.max(fF, holdF + Math.round((SERVE_GAZE.blendMinMs / 1000) * motion.fps));
+  const head = rig.bones.head, neck = rig.bones.neck_01;
+  if (!_sgRestHeadQInv) {
+    _sgRestRight.copy(rig.rest.upperarm_r.worldP).sub(rig.rest.upperarm_l.worldP).normalize();
+    _sgRestHeadQInv = rig.rest.head.worldQ.clone().invert();
+  }
+  // 흉추 프레임 (실측 chestUp · shoRight) — 목 yaw/pitch 클램프의 기준
+  const fcup = fr.frame && fr.frame.chestUp ? fr.frame.chestUp : [0, 1, 0];
+  const fcsh = fr.frame && fr.frame.shoRight ? fr.frame.shoRight : [0, 0, 1];
+  _sgU.set(fcup[0], fcup[1], fcup[2]).normalize();
+  _sgR.set(fcsh[0], fcsh[1], fcsh[2]); _sgR.addScaledVector(_sgU, -_sgR.dot(_sgU));
+  if (_sgR.lengthSq() < 1e-8) _sgR.set(0, 0, 1);
+  _sgR.normalize();
+  _sgF.crossVectors(_sgU, _sgR).normalize();
+  // v3.6: 공이 아직 임팩트 존에 들어오지 않은 구간(6종: 입장 전 invis)에는 +X 코트 방향 응시 → 공 등장(contact-lead) 때 부드럽게 공 추적으로 합류
+  const isServeGaze = S.trophy !== undefined;
+  let wTrack = 1;
+  if (!isServeGaze) {
+    const bm = (motion.meta && motion.meta.ball) || {};
+    const leadMs = ((bm.in && bm.in.lead) || 0.6) * 1000;
+    const tVis = fC - leadMs;
+    wTrack = smootherstep01(tVis, tVis + 80, f);
+  }
+  // 목표 방향: CONTACT(+조용한 눈 홀드)까지는 공 → 그 후 코트 시선으로 C² 블렌드 아웃
+  const sBlend = f > holdF ? smootherstep01(holdF, blendEnd, f) : 0;
+  for (let it = 0; it < 2; it++) {
+    head.getWorldPosition(_sgHead);
+    _sgBall.set(fr.ball[0], fr.ball[1], fr.ball[2]);
+    _sgD.copy(_sgBall).sub(_sgHead);
+    if (_sgD.lengthSq() < 1e-10) return;
+    _sgD.normalize();
+    if (wTrack < 1) { _sgD2.copy(_sgD); serveGazeSlerpDir(_sgD, _sgCourt, _sgD2, wTrack); }
+    if (sBlend > 0) serveGazeSlerpDir(_sgD, _sgD, _sgCourt, sBlend);
+    // 해부학 클램프 — 흉추 프레임 yaw ±85° · 상 +50° · 하 −45°
+    const yaw = Math.atan2(_sgD.dot(_sgR), _sgD.dot(_sgF)) / D2R;
+    const pitch = Math.asin(Math.max(-1, Math.min(1, _sgD.dot(_sgU)))) / D2R;
+    const yc = Math.max(-SERVE_GAZE.yawMax, Math.min(SERVE_GAZE.yawMax, yaw)) * D2R;
+    const pc = Math.max(-SERVE_GAZE.downMax, Math.min(SERVE_GAZE.upMax, pitch)) * D2R;
+    _sgD.copy(_sgF).multiplyScalar(Math.cos(pc) * Math.cos(yc))
+      .addScaledVector(_sgR, Math.cos(pc) * Math.sin(yc)).addScaledVector(_sgU, Math.sin(pc)).normalize();
+    // 현재 머리 정면 → 목표 방향(최소 회전) 후, 머리 윗방향을 월드 수직에 맞춰 롤(귀선) 정렬
+    _sgQ.copy(head.getWorldQuaternion(_sgQ));
+    _sgCurFwd.copy(rig.headFwdLocal).applyQuaternion(_sgQ).normalize();
+    _sgQA.setFromUnitVectors(_sgCurFwd, _sgD);
+    _sgQ0.copy(_sgQA).multiply(_sgQ);
+    _sgQR.copy(_sgQ0).multiply(_sgRestHeadQInv);
+    _sgCurRight.copy(_sgRestRight).applyQuaternion(_sgQR);
+    _sgCurRight.addScaledVector(_sgD, -_sgCurRight.dot(_sgD));
+    _sgTgtRight.crossVectors(_sgD, _sgUp);
+    if (_sgCurRight.lengthSq() > 1e-10 && _sgTgtRight.lengthSq() > 1e-10) {
+      _sgCurRight.normalize(); _sgTgtRight.normalize();
+      const rollAng = Math.atan2(_sgCross.crossVectors(_sgCurRight, _sgTgtRight).dot(_sgD), _sgCurRight.dot(_sgTgtRight));
+      _sgQR.setFromAxisAngle(_sgD, rollAng);
+      _sgQDes.copy(_sgQR).multiply(_sgQ0);
+    } else { _sgQDes.copy(_sgQ0); }
+    // 목 40% · 머리 100% 분배 (applyHeadLook 과 같은 방식)
+    _sgTmpQ.copy(_sgQ).invert();
+    _sgQDelta.copy(_sgQDes).multiply(_sgTmpQ);
+    _sgQNeck.slerpQuaternions(_sgI, _sgQDelta, SERVE_GAZE.neckShare);
+    neck.getWorldQuaternion(_sgN0); head.getWorldQuaternion(_sgH0);
+    neck.parent.getWorldQuaternion(_sgSp);
+    _sgN1.copy(_sgQNeck).multiply(_sgN0);
+    _sgH1.copy(_sgQDelta).multiply(_sgH0);
+    _sgTmpQ.copy(_sgSp).invert();
+    neck.quaternion.copy(_sgTmpQ.multiply(_sgN1));
+    _sgTmpQ.copy(_sgN1).invert();
+    head.quaternion.copy(_sgTmpQ.multiply(_sgH1));
+    rig.group.updateMatrixWorld(true);
+  }
+}
+
+// ── v3.8: 서브 리본 속도 정규화 버스트 클램프 ───────────────────────────────────────
+//   serve_v42 는 1390–1420 ms 에 헤드 가속도 스파이크(3499 m/s²)가 있어 정규화 속도가 1.0 으로 포화되며
+//   리본 폭·알파가 급격히 팽창할 수 있다. 그 구간(버스트 창)에서만 소프트니(knee)로 완만하게 압축한다.
+//   · v0 초과분은 v0 + (1−v0)·tanh((v−v0)/(1−v0)) 로 부드럽게 포화(연속·단조·기울기 1→0).
+//   · 서브(meta.stages.toss 존재)에서만, 그리고 창(1370→1390 상승 / 1420→1450 해제)에서 smootherstep 으로 전개.
+//   · CONTACT ±30 ms 코어 강조(impactBoost)는 그대로 유지한다.
+const RIBBON_BURST = { v0: 0.70, w0: 1370, w1: 1390, w2: 1420, w3: 1450 };
+function ribbonSpeedNorm(speed, fk) {
+  const raw = Math.max(0, Math.min(1, speed / (motion.speedNorm || 26.0)));
+  const st = motion.meta && motion.meta.stages;
+  if (!st || st.toss === undefined) return raw;              // 서브 전용
+  const w = smootherstep01(RIBBON_BURST.w0, RIBBON_BURST.w1, fk) * (1 - smootherstep01(RIBBON_BURST.w2, RIBBON_BURST.w3, fk));
+  const v0 = RIBBON_BURST.v0;
+  const soft = raw <= v0 ? raw : v0 + (1 - v0) * Math.tanh((raw - v0) / (1 - v0));
+  const out = raw * (1 - w) + soft * w;
+  state.ribbonClamp = { fk, raw: +raw.toFixed(4), soft: +soft.toFixed(4), w: +w.toFixed(3), out: +out.toFixed(4), v0 };
+  return out;
+}
+function renderSceneAt(f, ui) {
+  const t = f / motion.fps;
+  fitCamera();
+  const fr = motion.sampleAtTime(t);
+  applyPose(rig, fr.nominalPts, fr.frame);
+  if (fr.liftY) { rig.group.position.y += fr.liftY; rig.group.updateMatrixWorld(true); }
+  applyRightHand(rig, fr.hand, null);
+  if (fr.racket) {
+    const Sg = new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
+    applyGripWrap(rig, Sg, fr.racket.butt, fr.racket.grip, { racketScale: DIM.racketScale });
+    // v2.1: 양손 백핸드(bh2) — 왼팔 연속 2-bone IK가 왼손을 핸들에 고정(포인트는 이미 베이크된 nominal pts에 포함), 여기서는
+    //       왼손 방향 + 5손가락 감기를 적용한다. 손목↔핸들 거리 기반 가중치: 붙어 있으면 1(≤4.6 cm), 늦은 피니시 릴리스에서 0(≥7.0 cm).
+    if (motion.meta.leftGrip) {
+      const hlP = rig.bones.hand_l.getWorldPosition(new THREE.Vector3());
+      const Bp = new THREE.Vector3(fr.racket.butt[0], fr.racket.butt[1], fr.racket.butt[2]);
+      const rv = hlP.clone().sub(Bp);
+      const qq = Bp.clone().addScaledVector(Sg, rv.dot(Sg));
+      const dd = hlP.distanceTo(qq);
+      const wl = leftGripWeight(dd);
+      if (wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl, racketScale: DIM.racketScale, throat: motion.meta.leftGrip.mode === "throat" });
+    }
+  }
+  // v3.4 P0: v3.1 시선 덮어쓰기(applyHeadLook weight 1 · bBall=0 → dLook=+X) 제거.
+  //   그 호출은 실측 모캡 머리(applyPose가 세운 목·머리)를 항상 코트 수평(+X)으로 덮어써 7종 전 32개 단계에서
+  //   머리 pitch≈0°·롤 최대 81°·시선–공 오차 최대 90°를 만들었다. 이제 머리는 모캡 실측 그대로다
+  //   (서브 TROPHY: pitch +70.4°·롤 19.1°·시선오차 12.2° — 공을 올려다봄).
+  //   ※ applyHeadLook 은 rig.js에 API로 남아 있지만 여기서는 호출하지 않는다.
+  // v3.6: 7종 전체 — 공 추적 시선(READY→CONTACT) + 조용한 눈 홀드(110ms) + 코트 시선 블렌드 아웃.
+  applyServeGaze(rig, fr, f);
+
+  const rk = fr.racket;
+  if (rk) {
+    const Y = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+    const Z = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]);
+    Z.addScaledVector(Y, -Z.dot(Y));
+    if (Z.lengthSq() < 1e-8) { Z.set(0, 0, 1); Z.addScaledVector(Y, -Y.z); }
+    Z.normalize();
+    const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
+    Z.crossVectors(X, Y).normalize();
+    racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z));
+    racket.position.set(rk.butt[0], rk.butt[1], rk.butt[2]);
+    racket.scale.setScalar(rk.scale || motion.meta.handGrip ? DIM.racketScale : DIM.racketScale);
+    racket.visible = true;
+  }
+
+  const T_C = motion.meta.stages.contact / motion.fps;
+  if (tossTube) {
+    const fade = Math.max(0, Math.min(1, (T_C + 0.14 - t) / 0.14));
+    tossTube.material.uniforms.uOpacity.value = 0.30 * fade;
+    tossTube.visible = fade > 0.02;
+  }
+  if (launchTube) {
+    const fi = Math.max(0, Math.min(1, (t - T_C) / 0.07));
+    launchTube.material.opacity = 0.55 * fi;
+    launchTube.visible = fi > 0.02;
+  }
+
+  const bp = fr.ball;
+  ball.position.set(bp[0], bp[1], bp[2]);
+  ball.visible = fr.ballVisible !== false;
+
+  // 이동형 그림자(골반 x,z 추적, 점프 높이에 따라 옅게)
+  if (shadowMesh) {
+    const hips = fr.pts[23], hips2 = fr.pts[24];
+    const hx = (hips.x + hips2.x) / 2, hz = (hips.z + hips2.z) / 2, hy = (hips.y + hips2.y) / 2;
+    const lift = Math.max(0, hy - (-0.45));
+    shadowMesh.position.x = hx; shadowMesh.position.z = hz;
+    shadowMesh.material.opacity = Math.max(0.18, 0.85 - lift * 0.35);
+    const s = 1 + lift * 0.10; shadowMesh.scale.set(s, s, 1);
+  }
+
+  const st = STAGES[stageIndexForFrame(f)];
+  const span = st.ribbon || 0;
+  camPosTmp.copy(camera.position);
+  // v3.7: 임팩트 타점 강조 — contactFrame ±30 ms 창에서 리본 심(ribbons[1])만 밝힌다 (창 안 최소 0.40 · 중심 1.0)
+  const contactFrame = (motion.meta.stages && motion.meta.stages.contact !== undefined)
+    ? motion.meta.stages.contact : motion.meta.contactFrame;
+  const impactWinF = 0.030 * motion.fps;
+  let impactBoost = 0;
+  if (contactFrame !== undefined) {
+    const dc = Math.abs(f - contactFrame);
+    if (dc <= impactWinF) impactBoost = Math.max(0.40, 0.5 * (1 + Math.cos(Math.PI * dc / impactWinF)));
+  }
+  state.impactBoost = impactBoost;
+  if (span > 0 && f > 1) {
+    // v4.1: ribbon samples are the 5 ms knot head positions (precomputed) + the exact live point at f
+    const hi = Math.min(motion.N, f);
+    const lo = Math.max(0, f - span);
+    const samples = [], speeds = [];
+    const step = 5, K = motion.knots;               // 5 ms = one spline knot
+    const k0 = Math.ceil(lo / step), k1 = Math.floor(hi / step);
+    for (let k = Math.max(0, k0); k <= Math.min(K - 1, k1); k++) {
+      const o = k * 3;
+      samples.push(new THREE.Vector3(motion.headAtKnot[o], motion.headAtKnot[o + 1], motion.headAtKnot[o + 2]));
+      speeds.push(ribbonSpeedNorm(motion.speedAtKnot[k], k * step));
+    }
+    const hl = motion.headAt(hi);
+    samples.push(new THREE.Vector3(hl[0], hl[1], hl[2]));
+    speeds.push(speeds.length ? speeds[speeds.length - 1] : 0);
+    if (samples.length >= 2) {
+      ribbons[0].update(samples, camPosTmp, speeds);
+      ribbons[1].update(samples, camPosTmp, speeds, impactBoost);
+    } else { ribbons[0].hide(); ribbons[1].hide(); }
+  } else { ribbons[0].hide(); ribbons[1].hide(); state.ribbonClamp = null; }
+
+  if (ui) {
+    updateStageUI(stageIndexForFrame(f));
+    updateOverlay(fr, new THREE.Vector3(bp[0], bp[1], bp[2]), st);
+    updateTransportUI();
+  }
+  if (!state.glLost) renderer.render(scene, camera);
+}
+
+// ── v3.1: 리타게팅 보정 레이어 ────────────────────────────────────────────────
+//  · 어깨 소켓: GLB 해부학적 위치(쇄골 rest 방향 + 한계 클램프)로 밀착
+//  · 오른팔+라켓: 테이크백→트로피→드랍 구간을 프로 서브 궤적으로 부드럽게 블렌딩(실측 타이밍 유지)
+//  · 왼팔: 드랍·컨택트에서 가슴 앞 tuck
+//  · 발: 실제 메시 솔(발바닥) 최저점이 지면 아래로 파고들지 않게 발목 회전 보정
+const COS41 = Math.cos(41 * D2R), SIN41 = Math.sin(41 * D2R);
+const GRIP_N_HAND = { m: 0.592, p: 0.432, z: -0.681 };
+function smooth01(a, b, x) { if (a === b) return x >= b ? 1 : 0; const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+function v3n(a) { return new THREE.Vector3(a[0], a[1], a[2]); }
+function orthoChest(frObj) {
+  const U = v3n(frObj.chestUp).normalize();
+  const R = v3n(frObj.shoRight); R.addScaledVector(U, -R.dot(U));
+  if (R.lengthSq() < 1e-8) R.set(0, 0, 1);
+  R.normalize();
+  const F = new THREE.Vector3().crossVectors(U, R).normalize();
+  return { F, R, U };
+}
+function toChest(v, b) { return [v.dot(b.F), v.dot(b.R), v.dot(b.U)]; }
+function fromChest(c, b) { return new THREE.Vector3().addScaledVector(b.F, c[0]).addScaledVector(b.R, c[1]).addScaledVector(b.U, c[2]); }
+function basisQuat(m, p, z) { return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(m, p, z)); }
+// 라켓 프레임(S: 핸들 축, N: 면 법선) → 손 프레임(m: 손목→중수골, p: 손바닥 법선, z=m×p) 역변환
+// (손 안 고정 그립: S_hand=(cos41,0,sin41), N_hand=(0.592,0.432,-0.681) in (m,p,z))
+const _HF = (() => {
+  const e1 = new THREE.Vector3(0.7547, 0, 0.6561).normalize();
+  const e2 = new THREE.Vector3(0.592, 0.432, -0.681); e2.addScaledVector(e1, -e2.dot(e1)).normalize();
+  const e3 = new THREE.Vector3().crossVectors(e1, e2);
+  return { e1, e2, e3 };
+})();
+window.__dbgHFS = (s,n)=>{ const h=handFrameFromSN(new THREE.Vector3(s[0],s[1],s[2]), new THREE.Vector3(n[0],n[1],n[2])); return {m:h.m.toArray(),p:h.p.toArray(),z:h.z.toArray()}; };
+function handFrameFromSN(S, N) {
+  const E1 = S.clone().normalize();
+  const E2 = N.clone(); E2.addScaledVector(E1, -E2.dot(E1)); E2.normalize();
+  const E3 = new THREE.Vector3().crossVectors(E1, E2);
+  const m = E1.clone().multiplyScalar(_HF.e1.x).addScaledVector(E2, _HF.e2.x).addScaledVector(E3, _HF.e3.x).normalize();
+  const p = E1.clone().multiplyScalar(_HF.e1.y).addScaledVector(E2, _HF.e2.y).addScaledVector(E3, _HF.e3.y).normalize();
+  const z = E1.clone().multiplyScalar(_HF.e1.z).addScaledVector(E2, _HF.e2.z).addScaledVector(E3, _HF.e3.z).normalize();
+  return { m, p, z };
+}
+
+// ── v3.2: 과도한 수동 키프레임(R_KEYS) 제거 — 실측 100Hz 모캡 방향을 그대로 사용 ──
+//   · 어깨 소켓: 실측 견갑 방향 + 해부학 한계 소프트 캡(트로피 tilt 30°대 자연 허용)
+//   · 오른팔: 실측 u/v/손프레임 그대로 → 관성·탄력·위상차(골반→흉추→어깨→팔꿈치→손목→라켓) 보존
+//   · 왼팔(토스팔): 실측 곡선 위에 C2 매끄러운 미세 보정만 (트로피 부근 살짝 굽힘 · 가슴 앞 감김)
+const SOCK = { up: 12, down: 8, blend: 0.03, k: 0.22 };       // restElev 기준 상한/하한(도), rest 블렌드, 초과분 완충
+const WRIST = { devRad: 20, devUln: 35, k: 0.25 };            // 손목 편차 소프트 한계(도): 척측(radial) 20 · 요측(ulnar) 35, 초과분 완충
+// ── v3.3 드랍 딥닝: v3.2 의 46° 손목 비틀림(DROP_DEG)을 벨 안 회전 블렌드로 교체 ─────────
+//   c=드랍 프레임, hl/hr=좌우 반폭(프레임) — f114~139 에서만 0 이 아니다(트로피 96·컨택트 141·피니시 영향 0).
+//   u/v/s 는 f127 월드 기준 목표 자세 → f127 측정 자세에서의 회전(Qa·Qh)을 벨 가중 w 로 slerp.
+//   목표: 어꿈치 어깨 높이(어깨 외회전) · 전완 아래로 · 손목 익스텐션(−19°) · 샤프트 수직 아래(약간 뒤).
+const DROP_V33 = { c: 127, hl: 13, hr: 13, u: [-0.82, 0.05, 0.58], v: [-0.40, -0.62, -0.68], s: [-0.06, -1.00, -0.06], rho: 30 };
+const L_BEND = { u: [-0.02, -0.42, 0.90], v: [0.20, -0.20, 0.90] };  // 트로피 부근 왼팔: 살짝 굽힌 토스팔 (흉추 프레임 [F,R,U])
+const L_BEND_AMT = 0.80;
+const L_TUCK = { u: [0.16, 0.10, -0.98], v: [0.38, 0.82, 0.30] };     // 드랍~컨택트 가슴 앞 감김 (흉추 프레임)
+function smoother01(a, b, x) { if (a === b) return x >= b ? 1 : 0; const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * t * (t * (t * 6 - 15) + 10); }
+function gaussBell(f, c, w) { const d = (f - c) / w; return Math.exp(-0.5 * d * d); }
+function softCap(x, lo, hi, k) { if (x > hi) { const e = x - hi; return hi + (e * k) / (1 + e * 0.6); } if (x < lo) { const e = lo - x; return lo - (e * k) / (1 + e * 0.6); } return x; }
+// v3.3 코사인 벨: 중심 c 에서 1, c−hl / c+hr 에서 0 (C1 연속, 양 끝 미분 0)
+function dropBellV33(f) { const d = f - DROP_V33.c; if (d < -DROP_V33.hl || d >= DROP_V33.hr) return 0; return 0.5 * (1 + Math.cos(Math.PI * d / (d < 0 ? DROP_V33.hl : DROP_V33.hr))); }
+function qAxisAngleV33(q) {
+  let w = q.w, x = q.x, y = q.y, z = q.z;
+  if (w < 0) { w = -w; x = -x; y = -y; z = -z; }
+  w = Math.max(-1, Math.min(1, w));
+  const ang = 2 * Math.acos(w), s = Math.sqrt(Math.max(0, 1 - w * w));
+  const axis = s > 1e-9 ? new THREE.Vector3(x / s, y / s, z / s) : new THREE.Vector3(1, 0, 0);
+  return { axis, ang };
+}
+function buildDropBlendV33(motion) {
+  const fr = motion.frames[DROP_V33.c], n = fr.nominal;
+  const um = v3n(n.armR[0]).normalize(), vm = v3n(n.armR[1]).normalize();
+  const ut = v3n(DROP_V33.u).normalize(), vt = v3n(DROP_V33.v).normalize();
+  // 1) 상완 회전 um→ut + 전완 정렬 ψ(ut 축)
+  const ax1 = new THREE.Vector3().crossVectors(um, ut), s1 = ax1.length(), c1 = um.dot(ut);
+  const q1 = s1 > 1e-9 ? new THREE.Quaternion().setFromAxisAngle(ax1.normalize(), Math.atan2(s1, c1)) : new THREE.Quaternion();
+  const v1 = vm.clone().applyQuaternion(q1);
+  const a1 = v1.clone().addScaledVector(ut, -v1.dot(ut)).normalize();
+  const a2 = vt.clone().addScaledVector(ut, -vt.dot(ut)).normalize();
+  const psi = Math.atan2(new THREE.Vector3().crossVectors(a1, a2).dot(ut), a1.dot(a2));
+  const q2 = new THREE.Quaternion().setFromAxisAngle(ut, psi);
+  const qA = q2.clone().multiply(q1);
+  // 2) 목표 손 프레임: v3.1 중립 손(m=v) 에서 샤프트 S 방향, 샤프트 축 롤 rho = 손목 익스텐션
+  const S = v3n(DROP_V33.s).normalize();
+  const perp = S.clone().addScaledVector(vt, -S.dot(vt)).normalize();
+  const mD = vt.clone(), zD = perp.clone(), pD = new THREE.Vector3().crossVectors(zD, mD).normalize();
+  const SD = mD.clone().multiplyScalar(COS41).addScaledVector(zD, SIN41).normalize();
+  let ND = mD.clone().multiplyScalar(GRIP_N_HAND.m).addScaledVector(pD, GRIP_N_HAND.p).addScaledVector(zD, GRIP_N_HAND.z);
+  ND.addScaledVector(SD, -ND.dot(SD)).normalize();
+  const hT = handFrameFromSN(SD, ND);
+  const qR = new THREE.Quaternion().setFromAxisAngle(SD, DROP_V33.rho * D2R);
+  const mT = hT.m.clone().applyQuaternion(qR).normalize(), pT = hT.p.clone().applyQuaternion(qR).normalize();
+  // 3) 손 회전: 측정 손 프레임(f127) → 목표 손 프레임
+  const hm = v3n(fr.hand.m).normalize(), hp0 = v3n(fr.hand.p);
+  const hp = hp0.clone().addScaledVector(hm, -hp0.dot(hm)).normalize();
+  const zm = new THREE.Vector3().crossVectors(hm, hp), zt = new THREE.Vector3().crossVectors(mT, pT);
+  const Bm = new THREE.Matrix4().makeBasis(hm, hp, zm), Bt = new THREE.Matrix4().makeBasis(mT, pT, zt);
+  const qH = new THREE.Quaternion().setFromRotationMatrix(Bt.multiply(Bm.transpose()));
+  const A = qAxisAngleV33(qA), H = qAxisAngleV33(qH);
+  return { axisA: A.axis, angA: A.ang, axisH: H.axis, angH: H.ang, degA: A.ang / D2R, degH: H.ang / D2R };
+}
+// ── v3.6 READY(f0) → TOSS(f41) → TAKEBACK → TROPHY(f96) → 드랍(f114): 오른팔·라켓 전 구간 궤적 ──────────
+//   v3.5 는 f0~114 를 키 자세(상완 방향 u, 전완 방향 v, 손 프레임 쿼터니언 q)의 비균일 Catmull-Rom(에르미트)
+//   궤적으로 이었으나 ① READY(f0)에서 랙켓 헤드가 얼굴 앞 +44° 위로 들려 있었고 ② 면 법선이 S 에 수직인 '엣지 노멀'
+//   (N·X=0, +Z 고정)로만 계산돼 구간마다 스트링 면이 정면(화면)을 향하거나 위아래로 요동쳤다.
+//   v3.6 은 키마다 **면 법선 N(elev,az) 목표**를 직접 지정해 S 에 수직 정사영 → handFrameFromSN(S,N) 로 손 프레임 쿼터니언을 만든다:
+//   READY(랙켓 헤드 아래·무릎 높이, 면은 왼쪽 -Z·약간 아래) → TOSS(면이 법면 아래-왼쪽) → TAKEBACK(손목 아래 확인 'waiter check'
+//   → 오른쪽으로 말아 올림) → TROPHY(샤프트 78°·귀 옆 0.48 m, 면은 오른쪽+하늘쪽 +Z/+Y·N·X≈-0.13) → f114 드랍 벨 시작.
+//   적용: 실제 자세 = slerp(실측, 목표, w(f)). w(f)=1 (f<=A=114) → f>=114 는 v3.3 실측 + 드랍 벨·컨택트·피니시와 비트 동일.
+const EARLY_V36 = {
+  A: 114, D: 114,  // w=1 (f<=A) → 코사인으로 0 (f=D=드랍 벨 시작)
+  keys: [
+    { f: 0, u: [-0.28244, -0.52124, 0.80532], v: [0.11773, -0.83273, -0.54102], q: [0.71719, -0.05455, 0.38378, -0.57911] },
+    { f: 10, u: [-0.16668, -0.55382, 0.81578], v: [0.12547, -0.85127, -0.50950], q: [0.71521, -0.07566, 0.37542, -0.58465] },
+    { f: 18, u: [-0.06595, -0.58106, 0.81118], v: [0.10421, -0.88495, -0.45387], q: [0.69447, -0.13722, 0.38049, -0.59506] },
+    { f: 24, u: [-0.01027, -0.59569, 0.80315], v: [0.07364, -0.92151, -0.38131], q: [0.64895, -0.22169, 0.38541, -0.61740] },
+    { f: 29, u: [0.15699, -0.58004, 0.79932], v: [-0.04139, -0.96380, -0.26338], q: [0.57978, -0.30759, 0.40180, -0.63859] },
+    { f: 33, u: [0.22417, -0.59158, 0.77446], v: [-0.08907, -0.98322, -0.15922], q: [0.53421, -0.36718, 0.42235, -0.63357] },
+    { f: 37, u: [0.23734, -0.60482, 0.76017], v: [-0.10664, -0.99347, -0.04068], q: [0.57625, -0.33833, 0.41410, -0.61805] },
+    { f: 41, u: [0.18445, -0.66838, 0.72059], v: [-0.03022, -0.98527, 0.16833], q: [0.63754, -0.26831, 0.38848, -0.60880] },
+    { f: 46, u: [0.17610, -0.54433, 0.82018], v: [0.01298, -0.99861, 0.05112], q: [0.63129, -0.24575, 0.36984, -0.63585] },
+    { f: 52, u: [0.20522, -0.49099, 0.84665], v: [-0.08410, -0.99568, -0.03926], q: [0.63759, -0.23623, 0.28827, -0.67422] },
+    { f: 58, u: [0.46696, -0.59885, 0.65064], v: [-0.52217, -0.85276, -0.01233], q: [0.67744, -0.18969, 0.09745, -0.70398] },
+    { f: 61, u: [0.50512, -0.71976, 0.47624], v: [-0.71895, -0.68990, 0.08449], q: [0.57220, -0.25218, 0.03268, -0.77970] },
+    { f: 64, u: [0.40162, -0.90766, 0.12184], v: [-0.82524, -0.47814, 0.30060], q: [0.46192, -0.25074, -0.06530, -0.84823] },
+    { f: 70, u: [-0.71346, -0.54220, -0.44384], v: [-0.25811, -0.45467, 0.85244], q: [0.43915, -0.21223, -0.34873, -0.80031] },
+    { f: 76, u: [-0.78305, -0.46323, -0.41503], v: [-0.47583, -0.02112, 0.87928], q: [0.31219, -0.25768, -0.54790, -0.73208] },
+    { f: 82, u: [-0.87471, -0.27768, -0.39722], v: [-0.46846, 0.27434, 0.83981], q: [0.17702, -0.28262, -0.72710, -0.60010] },
+    { f: 88, u: [-0.92196, -0.23140, -0.31055], v: [-0.35245, 0.77429, 0.52560], q: [0.03655, -0.37390, -0.81242, -0.44591] },
+    { f: 92, u: [-0.95136, -0.07037, -0.29993], v: [-0.17533, 0.86536, 0.46948], q: [-0.01285, -0.47311, -0.79661, -0.37606] },
+    { f: 96, u: [-0.98484, 0.13917, -0.10351], v: [0.11346, 0.89879, 0.42343], q: [-0.00700, -0.55946, -0.75116, -0.35031] },
+    { f: 104, u: [-0.94005, -0.16748, -0.29708], v: [-0.16807, 0.88675, 0.43062], q: [0.09233, -0.48232, -0.84203, -0.22321] },
+    { f: 109, u: [-0.73054, -0.49421, -0.47124], v: [-0.45825, 0.79390, 0.39966], q: [0.18794, -0.38577, -0.89904, -0.08714] },
+    { f: 114, u: [-0.46499, -0.69359, -0.55019], v: [-0.67480, 0.65360, 0.34270], q: [0.27109, -0.28065, -0.91967, 0.04423] },
+  ],
+};
+const _V36 = (() => {
+  const K = EARLY_V36.keys, ts = K.map(k => k.f), us = [], vs = [], qs = [];
+  let prev = null;
+  for (const k of K) {
+    us.push(k.u); vs.push(k.v);
+    let q = k.q.slice();
+    if (prev && prev[0] * q[0] + prev[1] * q[1] + prev[2] * q[2] + prev[3] * q[3] < 0) q = q.map(x => -x); // 쿼터니언 반구 정렬
+    qs.push(q); prev = q;
+  }
+  return { ts, us, vs, qs };
+})();
+function v36Weight(f) {
+  if (f <= EARLY_V36.A) return 1;
+  if (f >= EARLY_V36.D) return 0;
+  return 0.5 * (1 + Math.cos(Math.PI * (f - EARLY_V36.A) / (EARLY_V36.D - EARLY_V36.A)));
+}
+function crEvalV36(ts, vals, t) {
+  const k = ts.length;
+  if (t <= ts[0]) return vals[0].slice();
+  if (t >= ts[k - 1]) return vals[k - 1].slice();
+  let i = 0;
+  while (i < k - 2 && t > ts[i + 1]) i++;
+  const t0 = ts[i], t1 = ts[i + 1], p0 = vals[i], p1 = vals[i + 1];
+  const pm = i > 0 ? vals[i - 1] : null, p2 = i + 2 < k ? vals[i + 2] : null;
+  const h = t1 - t0, tt = (t - t0) / h, n = p0.length, out = new Array(n);
+  const h00 = 2 * tt * tt * tt - 3 * tt * tt + 1, h10 = tt * tt * tt - 2 * tt * tt + tt;
+  const h01 = -2 * tt * tt * tt + 3 * tt * tt, h11 = tt * tt * tt - tt * tt;
+  for (let j = 0; j < n; j++) {
+    const m0 = pm ? (p1[j] - pm[j]) / (t1 - ts[i - 1]) : (p1[j] - p0[j]) / h;
+    const m1 = p2 ? (p2[j] - p0[j]) / (ts[i + 2] - t0) : (p1[j] - p0[j]) / h;
+    out[j] = h00 * p0[j] + h10 * h * m0 + h01 * p1[j] + h11 * h * m1;
+  }
+  return out;
+}
+const _v35q = new THREE.Quaternion();
+function v36Sample(f) {
+  const ts = _V36.ts;
+  const u = crEvalV36(ts, _V36.us, f), v = crEvalV36(ts, _V36.vs, f), q = crEvalV36(ts, _V36.qs, f);
+  const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return { u: new THREE.Vector3(u[0], u[1], u[2]).normalize(), v: new THREE.Vector3(v[0], v[1], v[2]).normalize(),
+    q: new THREE.Quaternion(q[1] / ql, q[2] / ql, q[3] / ql, q[0] / ql).normalize() };  // THREE.Quaternion(x,y,z,w) 순서
+}
+function armWeightR(f) { return 0; }   // v3.3: 수동 키 오버라이드 없음
+function armWeightL(f) { return smoother01(108, 128, f) * (1 - smoother01(150, 170, f)); }       // 가슴 앞 감김
+function leftBendWeight(f) { return smoother01(66, 86, f) * (1 - smoother01(104, 120, f)); }     // 트로피 부근 살짝 굽힘
+
+// ── 발바닥(솔) 샘플 수집: foot/ball 본이 지배하는 메시 정점 중 바닥에 가까운 것 (발끝/뒤꿈치 분류) ──
+function collectSoleSamples(rig, groundY) {
+  let sm = null;
+  rig.group.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+  if (!sm || !sm.geometry || !sm.geometry.attributes.skinIndex) return null;
+  const g = sm.geometry, pos = g.attributes.position, J = g.attributes.skinIndex, W = g.attributes.skinWeight;
+  const bones = sm.skeleton.bones;
+  const s = rig.scale, off = rig.rootOffsetComp;
+  const want = { foot_l: "L", ball_l: "L", foot_r: "R", ball_r: "R" };
+  const ankleRestZ = { L: rig.rest.foot_l.worldP.z * s + off.z, R: rig.rest.foot_r.worldP.z * s + off.z };
+  const cand = { L: [], R: [] };
+  for (let i = 0; i < pos.count; i++) {
+    let bi = 0, bw = 0;
+    for (let k = 0; k < 4; k++) { const w = W.getComponent(i, k); if (w > bw) { bw = w; bi = J.getComponent(i, k); } }
+    const side = want[bones[bi] ? bones[bi].name : ""];
+    if (!side) continue;
+    const ry = pos.getY(i) * s + off.y;
+    if (ry > groundY + 0.09) continue;
+    const rz = pos.getZ(i) * s + off.z;
+    cand[side].push([ry, i, rz > ankleRestZ[side] ? 1 : 0]);
+  }
+  const out = { sm, L: [], R: [], toe: { L: [], R: [] }, heel: { L: [], R: [] } };
+  for (const side of ["L", "R"]) {
+    cand[side].sort((a, b) => a[0] - b[0]);
+    const pick = cand[side].slice(0, 140);
+    out[side] = pick.map(a => a[1]);
+    out.toe[side] = pick.filter(a => a[2] === 1).map(a => a[1]);
+    out.heel[side] = pick.filter(a => a[2] === 0).map(a => a[1]);
+  }
+  return out;
+}
+const _sv = new THREE.Vector3();
+function soleYOf(sole, side, list) {
+  const sm = sole.sm; let minY = 1e9, minI = -1;
+  for (const i of list) {
+    sm.applyBoneTransform(i, _sv.fromBufferAttribute(sm.geometry.attributes.position, i));
+    _sv.applyMatrix4(sm.matrixWorld);
+    if (_sv.y < minY) { minY = _sv.y; minI = i; }
+  }
+  return minY;
+}
+function soleStats(sole, side) {
+  const all = soleYOf(sole, side, sole[side]);
+  return { min: +all.toFixed(4), toe: +soleYOf(sole, side, sole.toe[side]).toFixed(4), heel: +soleYOf(sole, side, sole.heel[side]).toFixed(4) };
+}
+// 루트 수직 리프트 곡선: 프레임별 결손(솔 최저점이 지면 아래)을 덮는 매끄러운 상승 오프셋
+function computeLiftCurve(deficits) {
+  const N = deficits.length - 1, W = 5;
+  const env = new Array(N + 1).fill(0);
+  for (let f = 0; f <= N; f++) { let m = 0; for (let g = Math.max(0, f - W); g <= Math.min(N, f + W); g++) m = Math.max(m, deficits[g]); env[f] = m; }
+  const lift = new Array(N + 1).fill(0);
+  const sig = 4, K = 12;
+  for (let f = 0; f <= N; f++) {
+    let sw = 0, sv = 0;
+    for (let g = Math.max(0, f - K); g <= Math.min(N, f + K); g++) { const w = Math.exp(-0.5 * ((g - f) / sig) ** 2); sw += w; sv += w * env[g]; }
+    lift[f] = Math.max(deficits[f], sv / sw) + 0.0015;
+  }
+  for (let f = 0; f <= N; f++) if (deficits[f] <= 0 && env[f] <= 0) lift[f] = Math.max(0, lift[f] - 0.0015);
+  return lift;
+}
+
+// ── v3.1: 실측 모캡 프레임을 리그에 한 번 구워 실제 뼈 위치·라켓·공을 확정 ──────
+function bakeActual(motion) {
+  const map = { 11: "upperarm_l", 12: "upperarm_r", 13: "lowerarm_l", 14: "lowerarm_r", 15: "hand_l", 16: "hand_r",
+    23: "thigh_l", 24: "thigh_r", 25: "calf_l", 26: "calf_r", 27: "foot_l", 28: "foot_r", 31: "ball_l", 32: "ball_r",
+    19: "index_03_l", 17: "pinky_03_l", 21: "thumb_03_l", 20: "index_03_r", 18: "pinky_03_r", 22: "thumb_03_r" };
+  const clavLen = rig.rest.upperarm_l.worldP.distanceTo(rig.rest.clavicle_l.worldP) * rig.scale;
+  // GLB 해부학적 소켓 방향(흉추 프레임, 왼쪽 기준 [out, up, fwd]) — rest: upperarm−clavicle
+  const restDelta = rig.rest.upperarm_l.worldP.clone().sub(rig.rest.clavicle_l.worldP).multiplyScalar(rig.scale);
+  const restElev = Math.asin(Math.max(-1, Math.min(1, restDelta.clone().normalize().y)));
+  let sole = collectSoleSamples(rig, groundY);
+  const footFixLog = [];
+  const handBasisR = (mIn, pIn) => {
+    const m = mIn.clone().normalize();
+    const p = pIn.clone(); p.addScaledVector(m, -p.dot(m));
+    if (p.lengthSq() < 1e-8) p.copy(new THREE.Vector3(0, 1, 0)); p.normalize();
+    const z = new THREE.Vector3().crossVectors(m, p).normalize();
+    return { m, p, z, q: basisQuat(m, p, z) };
+  };
+  // v3.7: 드랍 벨 미사용 (오른팔 궤적은 V37_ARM 테이블로 직접 구동)
+  for (const fr of motion.frames) {
+    const n = fr.nominal, f = fr.idx;
+    // pass 1: 척추 자세 적용 → 쇄골 베이스 위치 읽기
+    applyPose(rig, n.pts, n.frame);
+    const clavL = rig.bones.clavicle_l.getWorldPosition(new THREE.Vector3());
+    const clavR = rig.bones.clavicle_r.getWorldPosition(new THREE.Vector3());
+    const chest = orthoChest(n.frame);
+    // ── v3.2 어깨 소켓: 실측 견갑 방향 그대로(거울 대칭 가정 없음 → shoulder-over-shoulder 기울기 보존)
+    //    해부학 한계(restElev 기준 상한/하한)만 C1 소프트 캡 — 트로피 기울기 28~34° 자연 허용 ──
+    const sockDir = (shoDirWorld, sign) => {
+      const d = shoDirWorld.clone().normalize();
+      const elev = Math.asin(Math.max(-1, Math.min(1, d.dot(chest.U))));
+      const rel = elev - restElev;
+      const eC = restElev + softCap(rel, -SOCK.down * D2R, SOCK.up * D2R, SOCK.k);
+      const axis = new THREE.Vector3().crossVectors(d, chest.U);
+      if (axis.lengthSq() > 1e-8 && Math.abs(eC - elev) > 1e-6) {
+        axis.normalize();
+        d.applyQuaternion(new THREE.Quaternion().setFromAxisAngle(axis, eC - elev));
+      }
+      const restOut = new THREE.Vector3().addScaledVector(chest.R, -sign * 0.983).addScaledVector(chest.U, -0.181).addScaledVector(chest.F, -0.034).normalize();
+      return d.lerp(restOut, SOCK.blend).normalize();
+    };
+    const shoDirLw = v3n(n.shoDirL), shoDirRw = v3n(n.shoDirR);
+    const sockL = sockDir(shoDirLw, +1), sockR = sockDir(shoDirRw, -1);
+    const shoL = clavL.clone().addScaledVector(sockL, clavLen);
+    const shoR = clavR.clone().addScaledVector(sockR, clavLen);
+    if (f === 96 || f === 141) { window.__sockDbg = window.__sockDbg || {}; window.__sockDbg[f] = { clavL: arr(clavL), clavR: arr(clavR), sockL: arr(sockL), sockR: arr(sockR), shoL: arr(shoL), shoR: arr(shoR), dirL: n.shoDirL, dirR: n.shoDirR, chestUp: n.frame.chestUp, shoRight: n.frame.shoRight }; }
+    // ── v3.7 오른팔 + 라켓: f0~142 전 구간을 미리 계산한 해부학적 궤적(프레임별 u·v·손 프레임 q)으로 직접 구동 ──
+    //    기존 v3.6 Catmull-Rom 키 보간(오버슈트·팔꿈치 되꺾임·f114 단절)과 v3.3 드랍 벨(위상 되돌림)을 완전히 대체.
+    //    f126(드랍 바닥)으로 부드럽게 감속 → f126~142 구간은 실측 컨택트 궤적을 매끄러운 가속도 곡선으로 재배치(피크 f141 31.9 m/s).
+    //    f143~220(피니시)은 v3.3 실측 모션 그대로.
+    const uR = v3n(n.armR[0]).normalize(), vR = v3n(n.armR[1]).normalize();
+    let hf = handBasisR(v3n(fr.hand.m), v3n(fr.hand.p));            // m, p, z, q — 손 프레임
+    if (f <= V40_LAST) {
+      const T = V40_ARM[f];
+      uR.set(T.u[0], T.u[1], T.u[2]).normalize();
+      vR.set(T.v[0], T.v[1], T.v[2]).normalize();
+      _v35q.set(T.q[1], T.q[2], T.q[3], T.q[0]).normalize();
+      hf.m.set(1, 0, 0).applyQuaternion(_v35q);
+      hf.p.set(0, 1, 0).applyQuaternion(_v35q);
+      hf.z.crossVectors(hf.m, hf.p).normalize();
+      hf.q.copy(_v35q);
+    }
+    const elR = shoR.clone().addScaledVector(uR, DIM.upperArm);
+    const wrR = elR.clone().addScaledVector(vR, DIM.foreArm);
+    let nFace = fr.face.clone();
+    // v3.2 손목 편차 소프트 리밋: 전완 되돌이 방향(wr→elbow)이 손 프레임에서 손바닥 법선(p) 축 둘레로
+    // 과도하게 꺽인 구간(READY·피니시)에서 손+라켓을 부드럽게 되돌린다 → 버트캡이 전완을 뚫지 않음.
+    // (v3.3: 드랍 벨 안에서는 목표 손 프레임 자체가 한계 안(척측 −4°·익스텐션 −19°)이라 클램프가 거의 작동하지 않고,
+    //  READY·FINISH 클램프는 v3.2 와 완전히 동일하다.)
+    {
+      const fd = elR.clone().sub(wrR).normalize();
+      for (let it = 0; it < 3; it++) {
+        const cm = fd.dot(hf.m), cp = fd.dot(hf.p), cz = fd.dot(hf.z);
+        const dev = Math.atan2(cz, Math.hypot(cm, cp));
+        const devC = softCap(dev, -WRIST.devRad * D2R, WRIST.devUln * D2R, WRIST.k);
+        const phi = dev - devC;            // 되돌릴 각(rad)
+        if (Math.abs(phi) < 1e-4) break;
+        const q = new THREE.Quaternion().setFromAxisAngle(hf.p, phi);
+        hf.m.applyQuaternion(q); hf.z.applyQuaternion(q); nFace.applyQuaternion(q);
+        hf.m.normalize(); hf.z.normalize();
+        hf.z.crossVectors(hf.m, hf.p).normalize();
+      }
+    }
+    const sBlend = hf.m.clone().multiplyScalar(COS41).addScaledVector(hf.z, SIN41).normalize();
+    const nBlend = nFace.clone(); nBlend.addScaledVector(sBlend, -nBlend.dot(sBlend)); nBlend.normalize();
+    // ── v3.2 왼팔(토스팔): 실측 곡선 + C2 매끄러운 보정 (트로피 부근 살짝 굽힘 → 가슴 앞 감김) ──
+    const uLm = v3n(n.armL[0]).normalize(), vLm = v3n(n.armL[1]).normalize();
+    const hLm = v3n(n.armL[2]).normalize();
+    let uL = uLm.clone(), vL = vLm.clone(), hL = hLm.clone();
+    const wBend = leftBendWeight(f) * L_BEND_AMT;
+    if (wBend > 1e-4) {
+      // 위팔은 실측 방향 유지(약간만 보정), 전완을 몸 안쪽(머리 위)으로 부드럽게 굽혀 막대 느낌 제거
+      const uB = fromChest(L_BEND.u, chest).normalize(), vB = fromChest(L_BEND.v, chest).normalize();
+      uL.lerp(uB, wBend).normalize();
+      vL.lerp(vB, wBend).normalize();
+      hL.lerp(vB, wBend * 0.8).normalize();
+    }
+    const wL = armWeightL(f);
+    if (wL > 1e-4) {
+      const uT = fromChest(L_TUCK.u, chest).normalize(), vT = fromChest(L_TUCK.v, chest).normalize();
+      uL.lerp(uT, wL).normalize();
+      vL.lerp(vT, wL).normalize();
+      hL.lerp(vT, wL).normalize();
+    }
+    const elL = shoL.clone().addScaledVector(uL, DIM.upperArm);
+    const wrL = elL.clone().addScaledVector(vL, DIM.foreArm);
+    const tipL = wrL.clone().addScaledVector(hL, DIM.handLen);
+    // 손가락 근사(오버레이용)
+    const up0 = shoL.clone().add(shoR).multiplyScalar(0.5).sub(V3(n.pts[23])).normalize();
+    const hp = (wr, dir, sideSign) => {
+      let lat = new THREE.Vector3().crossVectors(dir, up0);
+      if (lat.lengthSq() < 1e-6) lat.set(sideSign, 0, 0);
+      lat.normalize();
+      return { pinky: wr.clone().addScaledVector(dir, DIM.handLen * 0.80).addScaledVector(lat, -0.10 * sideSign),
+               index: wr.clone().addScaledVector(dir, DIM.handLen), thumb: wr.clone().addScaledVector(dir, 0.16).addScaledVector(lat, 0.16 * sideSign) };
+    };
+    const hrR = hp(wrR, vR, +1), hlL = hp(wrL, hL, -1);
+    const put = (i, v) => { n.pts[i] = { x: v.x, y: v.y, z: v.z }; };
+    put(11, shoL); put(12, shoR); put(13, elL); put(14, elR); put(15, wrL); put(16, wrR);
+    put(17, hlL.pinky); put(18, hrR.pinky); put(19, hlL.index); put(20, hrR.index); put(21, hlL.thumb); put(22, hrR.thumb);
+    // pass 2: 실제 리그 적용
+    applyPose(rig, n.pts, n.frame);
+    // 오른손 방향(블렌드된 손 프레임) + 손가락 감기(핸들 둘레 랩)
+    const qm = hf.m, qp = hf.p, qz = hf.z;
+    const S = qm.clone().multiplyScalar(COS41).addScaledVector(qz, SIN41).normalize();
+    const Nf = qm.clone().multiplyScalar(GRIP_N_HAND.m).addScaledVector(qp, GRIP_N_HAND.p).addScaledVector(qz, GRIP_N_HAND.z);
+    Nf.addScaledVector(S, -Nf.dot(S)).normalize();
+    applyRightHand(rig, { m: [qm.x, qm.y, qm.z], p: [qp.x, qp.y, qp.z] }, null);
+    const wrist = rig.bones.hand_r.getWorldPosition(new THREE.Vector3());
+    const aG = new THREE.Vector3().crossVectors(qp, qm).normalize();
+    const G = wrist.clone().addScaledVector(qm, GRIP.alongPalm).addScaledVector(aG, GRIP.across).addScaledVector(qp, GRIP.outPalm);
+    const butt = G.clone().addScaledVector(S, -GRIP.fromButt);
+    const head = butt.clone().addScaledVector(S, DIM.racketHeadY * DIM.racketScale);
+    applyGripWrap(rig, S, butt, G, { racketScale: DIM.racketScale });
+    const wp = n2 => rig.bones[n2] ? rig.bones[n2].getWorldPosition(new THREE.Vector3()) : null;
+    const pts = fr.nominal.pts.map(p => ({ x: p.x, y: p.y, z: p.z }));
+    for (const k2 in map) { const v = wp(map[k2]); if (v) pts[k2] = { x: v.x, y: v.y, z: v.z }; }
+    for (const [iA, iT, iH] of [[27, 31, 29], [28, 32, 30]]) {
+      const A = v3(pts[iA]), T = v3(pts[iT]);
+      const d = T.clone().sub(A).normalize();
+      const h = A.clone().addScaledVector(d, -0.10); h.y += 0.06;
+      pts[iH] = { x: h.x, y: h.y, z: h.z };
+    }
+    fr.pts = pts;
+    for (const [iA, iT, key] of [[27, 31, "tipL"], [28, 32, "tipR"]]) {
+      const A = v3(pts[iA]), T = v3(pts[iT]);
+      const d = T.clone().sub(A).normalize();
+      const tip = T.clone().addScaledVector(d, 0.1545);
+      fr[key] = [tip.x, tip.y, tip.z];
+      fr[key + "Dir"] = [d.x, d.y, d.z];
+    }
+    // 솔 최저점(실제 메시: 발끝·뒤꿈치 분리)
+    fr.soleStats = { L: soleStats(sole, "L"), R: soleStats(sole, "R") };
+    fr.soleMin = { L: fr.soleStats.L.min, R: fr.soleStats.R.min };
+    fr.deficit = Math.max(0, groundY - Math.min(fr.soleStats.L.min, fr.soleStats.R.min,
+      fr.soleStats.L.toe, fr.soleStats.R.toe, fr.soleStats.L.heel, fr.soleStats.R.heel));
+    // left hand dir
+    const wl = v3(pts[15]), il = v3(pts[19]);
+    const dl = il.clone().sub(wl); if (dl.lengthSq() < 1e-9) dl.set(0, 1, 0); dl.normalize();
+    fr.handDirL = dl;
+    fr.ballHeld = [il.x + dl.x * 0.07, il.y + dl.y * 0.07 + 0.02, il.z + dl.z * 0.07];
+    // 손 프레임·라켓 6DoF 저장(샘플링용)
+    fr.hand = { m: [qm.x, qm.y, qm.z], p: [qp.x, qp.y, qp.z] };
+    fr.shaft = S.clone();
+    fr.face = Nf.clone();
+    fr.racket = { grip: arr(G), butt: arr(butt), head: arr(head), shaft: arr(S), normal: arr(Nf), scale: DIM.racketScale };
+    fr.wristR = arr(wrist);
+    fr.socket = { shoL: arr(shoL), shoR: arr(shoR) };
+  }
+  // ── 전 프레임 발끝·뒤꿈치 최저점 >= groundY 보장: 루트 수직 리프트 적용 ──
+  const lift = computeLiftCurve(motion.frames.map(fr => fr.deficit));
+  for (const fr of motion.frames) {
+    const dy = lift[fr.idx];
+    fr.liftY = dy;
+    if (dy > 0) {
+      const up = (p) => { p.y += dy; };
+      for (const p of fr.pts) up(p);
+      fr.tipL[1] += dy; fr.tipR[1] += dy;
+      fr.racket.grip[1] += dy; fr.racket.butt[1] += dy; fr.racket.head[1] += dy;
+      fr.wristR[1] += dy; fr.ballHeld[1] += dy;
+      fr.socket.shoL[1] += dy; fr.socket.shoR[1] += dy;
+      for (const k of ["L", "R"]) { fr.soleStats[k].min += dy; fr.soleStats[k].toe += dy; fr.soleStats[k].heel += dy; fr.soleMin[k] += dy; }
+    }
+    fr.soleStats.L.min -= groundY; fr.soleStats.R.min -= groundY;
+    fr.soleStats.L.toe -= groundY; fr.soleStats.R.toe -= groundY;
+    fr.soleStats.L.heel -= groundY; fr.soleStats.R.heel -= groundY;
+    fr.soleMin.L -= groundY; fr.soleMin.R -= groundY;
+  }
+  motion.liftCurve = lift;
+  // ── v3.3 컨택트 프레임 정렬: 속도 피크 pk(141) 는 그대로, CONTACT 단계는 그 이후 '샤프트가 수직을 지나
+  //    앞(+X)으로 기울기 시작한 첫 프레임'(=142) → 히어로 컨택트 프레임이 거의 수직·약간 앞(+13°).
+  const pc33 = pickContactV33(motion.frames, motion.fps);
+  motion.meta.peakFrame = pc33.pk; motion.meta.contactFrame = pc33.ct;
+  // 공: TOSS 릴리스 → 포물선(중력 g) → CONTACT 라켓 헤드 + 면 법선 → +X 직선 발사
+  const iToss = motion.meta.stages.toss, iContact = pc33.ct;
+  const a = motion.frames[iToss], c = motion.frames[iContact];
+  const release = new THREE.Vector3(a.ballHeld[0], a.ballHeld[1], a.ballHeld[2]);
+  const contact = new THREE.Vector3(c.racket.head[0], c.racket.head[1], c.racket.head[2])
+    .addScaledVector(new THREE.Vector3(c.racket.normal[0], c.racket.normal[1], c.racket.normal[2]), 0.10);
+  const T = (iContact - iToss) / motion.fps;
+  const g = 9.81 / RIG_UNIT_M;
+  const vy = (contact.y - release.y) / T + 0.5 * g * T;
+  const apexDt = vy / g, apexY = release.y + vy * vy / (2 * g);
+  const tRel = iToss / motion.fps, tContact = iContact / motion.fps;
+  function heldPos(t) {
+    const x = Math.max(0, Math.min(motion.N, t * motion.fps));
+    const i = Math.min(motion.N - 1, Math.floor(x)), u = x - i;
+    const A = motion.frames[i].ballHeld, B = motion.frames[i + 1].ballHeld;
+    return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, A[2] + (B[2] - A[2]) * u];
+  }
+  motion.ballAt = function (t) {
+    if (t <= tRel) return { pos: heldPos(t), visible: true };
+    if (t <= tContact) {
+      const tau = t - tRel, s = tau / T;
+      return { pos: [release.x + (contact.x - release.x) * s, release.y + vy * tau - 0.5 * g * tau * tau, release.z + (contact.z - release.z) * s], visible: true };
+    }
+    const k = t - tContact;
+    return { pos: [contact.x + 9.0 * k, contact.y - 2.0 * k - 0.5 * g * k * k, contact.z], visible: k <= 0.22 };
+  };
+  motion.tossLine = [];
+  for (let i = 0; i <= 48; i++) {
+    const tau = (i / 48) * T;
+    motion.tossLine.push({ x: release.x + (contact.x - release.x) * (i / 48), y: release.y + vy * tau - 0.5 * g * tau * tau, z: release.z + (contact.z - release.z) * (i / 48) });
+  }
+  motion.launchLine = [];
+  for (let i = 0; i <= 14; i++) {
+    const s = i / 14;
+    motion.launchLine.push({ x: contact.x + 1.55 * s, y: contact.y - 0.09 * s, z: contact.z });
+  }
+  motion.meta.ball = { release: arr(release), contact: arr(contact), vy, g, apexY, apexDt, T,
+    releaseHeightM: (release.y - groundY) * RIG_UNIT_M, apexHeightM: (apexY - groundY) * RIG_UNIT_M, contactHeightM: (contact.y - groundY) * RIG_UNIT_M };
+}
+
+// ── v4.0/v4.1: 헤드 속도 피크(pk)·컨택트(ct) — 단계 그리드는 100Hz 모캡 격자(1000Hz의 10프레임) 유지, 속도는 100Hz 등가 중심차분 ──────
+function pickContactV33(F, fps, headPre, shaftOf) {
+  const len = headPre ? headPre.length : F.length;
+  const grid = Math.max(1, Math.round(fps / 100));          // v4.0: 1000Hz → 10 (stage grid stays the 100Hz mocap cadence)
+  const head = headPre || F.map(fr => new THREE.Vector3(fr.racket.head[0], fr.racket.head[1], fr.racket.head[2]));
+  const sp = head.map((h, i) => {
+    const a = head[Math.max(0, i - 1)], b = head[Math.min(len - 1, i + 1)];
+    return b.clone().sub(a).length() / (((Math.min(len - 1, i + 1) - Math.max(0, i - 1)) / fps)) * RIG_UNIT_M;
+  });
+  // stage-grid (100Hz-equivalent) central-difference speeds — identical definition to v3.7
+  const sp100 = new Array(len).fill(0);
+  for (let i = grid; i <= len - 1 - grid; i += grid) {
+    sp100[i] = head[i + grid].clone().sub(head[i - grid]).length() / ((2 * grid) / fps) * RIG_UNIT_M;
+  }
+  let pk = grid; for (let i = grid; i <= len - 1 - grid; i += grid) if (sp100[i] > sp100[pk]) pk = i;
+  let ct = pk;
+  const shaftAtI = shaftOf || ((i) => F[i].racket.shaft);
+  for (let i = pk; i <= Math.min(len - 1, pk + 3 * grid); i += grid) {
+    const s = shaftAtI(i);
+    if (s[0] >= 0.10 && s[1] > 0.90) { ct = i; break; }
+  }
+  let pkI = 0; for (let i = 1; i < sp.length; i++) if (sp[i] > sp[pkI]) pkI = i;
+  return { pk, ct, sp, sp100, grid, peakInst: { speed: sp[pkI], frame: pkI } };
+}
+
+// 실측 프레임(리그에 구운 실제 좌표)에서 단계별 수치를 다시 잰다.
+// v4.1: 2,201 가상 1ms 프레임을 한 번만 훑으며(각 프레임 = C² 스플라인 라이브 평가 1회) 필요한 시계열을 모두 모은다.
+function measure(motion, groundY) {
+  const fps = motion.fps, S = motion.meta.stages, N = motion.N, nF = N + 1;
+  const ang3 = (a, b, c) => {
+    const u = a.clone().sub(b), v = c.clone().sub(b);
+    return Math.acos(Math.max(-1, Math.min(1, u.dot(v) / (u.length() * v.length() + 1e-12)))) / D2R;
+  };
+  const P = (fr, i) => new THREE.Vector3(fr.pts[i].x, fr.pts[i].y, fr.pts[i].z);
+  const kneeL = new Array(nF), kneeR = new Array(nF), elbowL = new Array(nF), elbowR = new Array(nF), shTilt = new Array(nF);
+  const head = new Array(nF), tipLx = new Float64Array(nF), tipRx = new Float64Array(nF);
+  for (let i = 0; i < nF; i++) {
+    const fr = motion.sampleFrame(i);
+    kneeL[i] = ang3(P(fr, 23), P(fr, 25), P(fr, 27));
+    kneeR[i] = ang3(P(fr, 24), P(fr, 26), P(fr, 28));
+    elbowL[i] = ang3(P(fr, 11), P(fr, 13), P(fr, 15));
+    elbowR[i] = ang3(P(fr, 12), P(fr, 14), P(fr, 16));
+    const sl = P(fr, 12).sub(P(fr, 11));
+    shTilt[i] = Math.atan2(Math.abs(sl.y), Math.hypot(sl.x, sl.z)) / D2R;
+    head[i] = new THREE.Vector3(fr.racket.head[0], fr.racket.head[1], fr.racket.head[2]);
+    tipLx[i] = fr.tipL[0]; tipRx[i] = fr.tipR[0];
+  }
+  const pc = pickContactV33(null, fps, head, (i) => motion.sampleFrame(i).racket.shaft);
+  const sp = pc.sp, pk = pc.pk, ct = pc.ct;
+  let drop = S.trophy, dmin = 1e9;
+  for (let i = S.trophy; i <= pk; i++) if (head[i].y < dmin) { dmin = head[i].y; drop = i; }
+  const mTo = (y) => (y - groundY) * RIG_UNIT_M;
+  const bm = motion.meta.ball;
+  const cm = (x) => x * RIG_UNIT_M * 100;
+  let stanceMax = -1e9, stanceFrame = 0;
+  for (let i = 0; i <= S.trophy; i++) if (tipLx[i] > stanceMax) { stanceMax = tipLx[i]; stanceFrame = i; }
+  let stanceMaxR = -1e9;
+  for (let i = 0; i <= S.trophy; i++) if (tipRx[i] > stanceMaxR) stanceMaxR = tipRx[i];
+  const _fc = {};
+  const frAt = (i) => (_fc[i] || (_fc[i] = motion.sampleFrame(i)));
+  const shaftAt = (i) => { const s = frAt(i).racket.shaft; const n = Math.hypot(s[0], s[1], s[2]) || 1; return { tiltFromVert: +(Math.acos(Math.max(-1, Math.min(1, s[1] / n))) / D2R).toFixed(1), fwdTilt: +(Math.atan2(s[0], s[1]) / D2R).toFixed(1), x: +(s[0] / n).toFixed(3), y: +(s[1] / n).toFixed(3), z: +(s[2] / n).toFixed(3) }; };
+  const nAt = (i) => frAt(i).racket.normal.map(v => +v.toFixed(3));
+  // v3.4 트로피 지표: 라켓 샤프트 상방각·팔꿈치 굴곡·라켓/손 ↔ 오른어깨·오른귀 거리
+  const tr = S.trophy, shoRTr = P(frAt(tr), 12), earRTr = P(frAt(tr), 8), wrTr = P(frAt(tr), 16), elTr = P(frAt(tr), 14), headTr = head[tr];
+  const shaftTr = shaftAt(tr);
+  const trophyGeo = {
+    shaftDegHoriz: +(90 - shaftTr.tiltFromVert).toFixed(1), fwdTilt: shaftTr.fwdTilt, shaft: shaftTr,
+    elbowJoint: +elbowR[tr].toFixed(1), elbowFlexion: +(180 - elbowR[tr]).toFixed(1),
+    elbowAboveShoR_m: +((elTr.y - shoRTr.y) * RIG_UNIT_M).toFixed(3),
+    headToShoR_m: +(headTr.distanceTo(shoRTr) * RIG_UNIT_M).toFixed(3), headToEarR_m: +(headTr.distanceTo(earRTr) * RIG_UNIT_M).toFixed(3),
+    wristToShoR_m: +(wrTr.distanceTo(shoRTr) * RIG_UNIT_M).toFixed(3), wristToEarR_m: +(wrTr.distanceTo(earRTr) * RIG_UNIT_M).toFixed(3),
+    faceNormal: nAt(tr), headHeight_M: +mTo(headTr.y).toFixed(2), wristHeight_M: +mTo(wrTr.y).toFixed(2), elbowHeight_M: +mTo(elTr.y).toFixed(2),
+  };
+  return {
+    frames: { toss: S.toss, trophy: S.trophy, drop, contact: ct, finish: S.finish, peak: pk },
+    knee: { trophyL: +kneeL[S.trophy].toFixed(1), trophyR: +kneeR[S.trophy].toFixed(1), flexL: +(180 - kneeL[S.trophy]).toFixed(1), flexR: +(180 - kneeR[S.trophy]).toFixed(1),
+            minL: +Math.min(...kneeL).toFixed(1), minR: +Math.min(...kneeR).toFixed(1) },
+    elbow: { tossL: +elbowL[S.toss].toFixed(1), trophyL: +elbowL[S.trophy].toFixed(1), trophyR: +elbowR[S.trophy].toFixed(1), dropR: +elbowR[drop].toFixed(1), contactR: +elbowR[ct].toFixed(1), peakR: +elbowR[pk].toFixed(1) },
+    shoulderTilt: { toss: +shTilt[S.toss].toFixed(1), trophy: +shTilt[S.trophy].toFixed(1), drop: +shTilt[drop].toFixed(1), contact: +shTilt[ct].toFixed(1), peak: +shTilt[pk].toFixed(1), finish: +shTilt[S.finish].toFixed(1) },
+    head: { peakSpeed: +pc.sp100[pk].toFixed(2), peakFrame: pk, maxY: +head[pk].y.toFixed(3), maxY_M: +mTo(head[pk].y).toFixed(2),
+            dropY: +head[drop].y.toFixed(3), dropY_M: +mTo(head[drop].y).toFixed(2), dropPos: head[drop].toArray().map(v => +v.toFixed(3)),
+            contactY_M: +mTo(head[ct].y).toFixed(2), contactSpeed: +pc.sp100[ct].toFixed(2),
+            peakInstSpeed: +pc.peakInst.speed.toFixed(2), peakInstFrame: pc.peakInst.frame },
+    shaft: { peak: shaftAt(pk), contact: shaftAt(ct), drop: shaftAt(drop), trophy: shaftTr, contactNormal: nAt(ct), peakNormal: nAt(pk) },
+    trophy: trophyGeo,
+    ball: { releaseM: +bm.releaseHeightM.toFixed(2), apexM: +bm.apexHeightM.toFixed(2), contactM: +mTo(bm.contact[1]).toFixed(2), apexT: +(S.toss / fps + bm.apexDt).toFixed(3) },
+    foot: { stanceClearCm: +(-cm(stanceMax)).toFixed(1), stanceFrame, stanceClearRcm: +(-cm(stanceMaxR)).toFixed(1),
+            landingInsideCm: +cm(tipLx[S.finish]).toFixed(1), landingShoeXM: +cm(tipLx[S.finish]).toFixed(1) },
+  };
+}
+
+
+function buildStages(meta) { return buildStrokeStages(meta); }
+
+function buildStagesServeUnused(data, M) {
+  const S = M.frames, N = data.meta.N;
+  const bm = M.ball;
+  const rng = (a, b) => [a, b];
+  return [
+    { key: "toss", num: 1, en: "TOSS", frame: S.toss, range: rng(0, Math.round((S.toss + S.trophy) / 2)), ribbon: 0,
+      desc: "토스 손이 공을 떠나 보냅니다 — 실측 왼손 감속 프레임에서 릴리스.",
+      bones: [[11, 13], [13, 15], [15, 19]],
+      rings: [],
+      callouts: [
+        { text: `TOSS ARM ${r1(M.elbow.tossL)}°`, at: { mid: [13, 15] } },
+        { text: `RELEASE ${bm.releaseM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
+      ] },
+    { key: "trophy", num: 2, en: "TROPHY", frame: S.trophy, range: rng(Math.round((S.toss + S.trophy) / 2) + 1, Math.round((S.trophy + S.drop) / 2)), ribbon: 0,
+      desc: `무릎 최대 굴곡(좌 ${r1(M.knee.flexL)}° · 우 ${r1(M.knee.flexR)}°) · 라켓 샤프트 ${r1(M.trophy.shaftDegHoriz)}° 상방 — 공은 정점에서 멈춥니다.`,
+      bones: [[11, 13], [13, 15], [15, 19], [12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `KNEE FLEX L${r1(M.knee.flexL)}°·R${r1(M.knee.flexR)}°`, at: 25, ringU: 0.30 },
+        { text: `SHOULDER TILT ${r1(M.shoulderTilt.trophy)}°`, at: 12, ringU: 0.16 },
+        { text: `BALL APEX ${bm.apexM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
+      ] },
+    { key: "drop", num: 3, en: "RACKET DROP", frame: S.drop, range: rng(Math.round((S.trophy + S.drop) / 2) + 1, Math.round((S.drop + S.contact) / 2)), ribbon: Math.max(80, S.drop - S.trophy),
+      desc: `라켓 헤드가 등 뒤 최저점(${M.head.dropY_M.toFixed(2)} m) — 손목을 젖힌 채 팔이 코일링합니다.`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `ELBOW ${r1(M.elbow.dropR)}°`, at: 14, ringU: 0.24 },
+        { text: `HEAD LOW ${M.head.dropY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.24 },
+      ] },
+    { key: "contact", num: 4, en: "CONTACT", frame: S.contact, range: rng(Math.round((S.drop + S.contact) / 2) + 1, Math.round((S.contact + S.finish) / 2)), ribbon: Math.max(80, S.contact - S.drop),
+      sunburst: { at: { racket: true } },
+      desc: `라켓 헤드 최고속 ${M.head.peakSpeed} m/s · 최고점 ${M.head.maxY_M.toFixed(2)} m — 샤프트가 수직을 지나 앞(+${M.shaft.contact.fwdTilt}°)으로 기울는 컨택트, 면 법선 +X(타겟).`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `HEAD ${M.head.peakSpeed} m/s · ${M.head.maxY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.26 },
+        { text: `FULL REACH ${r1(M.elbow.contactR)}°`, at: { mid: [14, 16] } },
+      ] },
+    { key: "finish", num: 5, en: "FINISH", frame: S.finish, range: rng(Math.round((S.contact + S.finish) / 2) + 1, N), ribbon: 46,
+      desc: `왼발이 베이스라인 안 ${M.foot.landingInsideCm} cm에 착지 — 오른발이 뒤로 차오르며 마무리.`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      ribbon: 460,
+      callouts: [
+        { text: `LAND +${M.foot.landingInsideCm} cm INSIDE`, at: { mid: [27, 31] }, ringU: 0.28 },
+        { text: "FINISH ACROSS", at: { mid: [14, 16] } },
+      ] },
+  ];
+}
+
+// ── 스윙 로딩 / 전환 (오프라인 · 전환 즉시) ────────────────────────────────
+// 3.1/3.2 통합: 서브 v4.2 데이터 파일은 원본 이름(serve_v42.*) 그대로 둔다.
+const STROKE_FILE = { serve: "serve_v42" };
+async function loadStrokeData(id) {
+  if (strokeCache[id]) return strokeCache[id];
+  if (!strokePromises[id]) {
+    strokePromises[id] = (async () => {
+      const fb = STROKE_FILE[id] || id;
+      const [meta, buf] = await Promise.all([
+        fetch(`./data/${fb}.json`, { cache: "no-store" }).then(r => { if (!r.ok) throw new Error(`${fb}.json ${r.status}`); return r.json(); }),
+        fetch(`./data/${fb}.bin`, { cache: "no-store" }).then(r => { if (!r.ok) throw new Error(`${fb}.bin ${r.status}`); return r.arrayBuffer(); }),
+      ]);
+      // 서브 v4.2 메타에는 id/ko/en 이 없다 — 7종 스위처용 이름을 붙이고,
+      // serve-3d-pro-v42 처럼 렌더 리그에서 measure() 로 단계 프레임을 다시 잰다.
+      if (id === "serve") {
+        meta.id = "serve"; meta.ko = meta.ko || "서브"; meta.en = meta.en || "SERVE";
+        if (!meta.source) meta.source = { short: "Tennis-MoCap OptiTrack 100Hz · CC BY-SA 3.0", license: "CC BY-SA 3.0" };
+      }
+      const m = buildSplineMotion(meta, buf);
+      if (id === "serve") {
+        const M = measure(m, groundY);
+        m.meta.measured = M;
+        m.meta.stages = Object.assign({}, M.frames);
+        const KMAP = { "TOSS": "toss", "TROPHY": "trophy", "RACKET DROP": "drop", "CONTACT": "contact", "FINISH": "finish" };
+        m.keys.forEach(k => { const kk = KMAP[k.name]; if (kk) k.t = m.meta.stages[kk] / m.fps; });
+      }
+      const stages = buildStrokeStages(meta);
+      const data = { id, meta, motion: m, stages };
+      strokeCache[id] = data;
+      return data;
+    })();
+  }
+  return strokePromises[id];
+}
+
+function buildStrokeBar() {
+  const bar = document.getElementById("strokes");
+  if (!bar) return;
+  bar.innerHTML = "";
+  for (const s of STROKES) {
+    const b = document.createElement("button");
+    b.type = "button"; b.dataset.stroke = s.id;
+    b.innerHTML = `${s.ko}<small>${s.en}</small>`;
+    b.addEventListener("click", () => { switchStroke(s.id).catch(e => console.error(e)); });
+    bar.appendChild(b);
+  }
+}
+
+function updateKicker() {
+  const mt = motion.meta, src = mt.source || {};
+  const ver = currentStroke === "serve" ? "v4.2" : "v2.3";
+  document.title = `${mt.ko} — 3D 표준 7종 뷰어 · C² 연속 스플라인 · 180° 셔터 모션블러`;
+  if (kickerTextEl) kickerTextEl.textContent = `${mt.ko} · ${ver} · ${src.short || "Tennis-MoCap OptiTrack 100Hz · CC BY-SA 3.0"} · C² CONTINUOUS · 180° SHUTTER`;
+}
+
+function buildGuideTubes() {
+  if (tossTube) { scene.remove(tossTube); tossTube.geometry.dispose(); tossTube = null; }
+  if (launchTube) { scene.remove(launchTube); launchTube.geometry.dispose(); launchTube = null; }
+  const inLine = motion.inLine || motion.tossLine || [];
+  const outLine = motion.outLine || motion.launchLine || [];
+  if (inLine.length >= 2) {
+    const curve = new THREE.CatmullRomCurve3(inLine.map(q => new THREE.Vector3(q.x, q.y, q.z)));
+    const tossMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(LIME) }, uOpacity: { value: 0.30 } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+      vertexShader: `varying float vScreenY; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vec4 cp = projectionMatrix * viewMatrix * wp; gl_Position = cp; vScreenY = cp.y / cp.w * 0.5 + 0.5; }`,
+      fragmentShader: `uniform vec3 uColor; uniform float uOpacity; varying float vScreenY; void main(){ float fade = 1.0 - smoothstep(0.82, 0.99, vScreenY); gl_FragColor = vec4(uColor * uOpacity * fade, 1.0); }`
+    });
+    tossTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, 0.011, 6, false), tossMat);
+    tossTube.frustumCulled = false;
+    scene.add(tossTube);
+  }
+  if (outLine.length >= 2) {
+    const lcurve = new THREE.CatmullRomCurve3(outLine.map(q => new THREE.Vector3(q.x, q.y, q.z)));
+    launchTube = new THREE.Mesh(
+      new THREE.TubeGeometry(lcurve, 32, 0.009, 6, false),
+      new THREE.MeshBasicMaterial({ color: LIME, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+    );
+    launchTube.frustumCulled = false;
+    launchTube.visible = false;
+    scene.add(launchTube);
+  }
+}
+
+async function switchStroke(id) {
+  const data = await loadStrokeData(id);
+  state.playing = false; state.lock = null; state.frame = 0; holdLeft = 0;
+  state.zoom = 1; state.panX = 0; state.panY = 0;
+  currentStroke = id;
+  motion = data.motion;
+  STAGES = data.stages;
+  fit.frames = null; fit.cache = null;
+  buildFitPoints();
+  buildGuideTubes();
+  buildChips();
+  updateKicker();
+  Array.from(document.querySelectorAll("#strokes button")).forEach(b => b.classList.toggle("on", b.dataset.stroke === id));
+  if (scrubEl) { scrubEl.max = String(motion.N); scrubEl.step = "0.01"; }
+  lastUIStage = -1;
+  resize();          // → fitCamera() + state.dirty
+  renderNow();
+  return id;
+}
+
+// ── 초기화 ───────────────────────────────────────────────────────────────────
+async function init() {
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance", preserveDrawingBuffer: true });   // 180° shutter sub-frame accumulation needs preserveDrawingBuffer
+  } catch (e) {
+    state.error = String((e && e.message) || e); loadingEl.querySelector("#loadingText").textContent = "WebGL을 시작할 수 없습니다: " + state.error; return;
+  }
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  // GPU 컨텍스트 손실(모바일 백그라운드 전환·메모리 압박) 대응: 손실 시 렌더 루프를 멈추고, 복구되면 다시 그린다
+  renderer.domElement.addEventListener("webglcontextlost", (e) => { e.preventDefault(); state.glLost = true; });
+  renderer.domElement.addEventListener("webglcontextrestored", () => { state.glLost = false; try { resize(); renderNow(); } catch (err) {} });
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
+
+  gltfAsset = await loadHuman("../models/human.glb");
+  bodyMat = createBodyMaterial();
+  rig = createBodyInstance(gltfAsset, bodyMat, scene);
+  window.__rig = rig;
+  groundY = (typeof rig.soleY === "number" && isFinite(rig.soleY)) ? rig.soleY : FLOOR_Y;
+
+  courtGroup = buildCourt(groundY);
+  scene.add(courtGroup);
+
+  racket = makeNeonRacket();
+  scene.add(racket);
+  ball = makeBall();
+  scene.add(ball);
+
+  ribbons = [
+    new Ribbon(scene, 64, 0.15, 0.30),
+    new Ribbon(scene, 64, 0.052, 0.98),
+  ];
+
+  buildStrokeBar();
+  bindEvents();
+  window.addEventListener("resize", resize);
+
+  const first = new URLSearchParams(location.search).get("stroke") || STROKES[0].id;
+  await switchStroke(STROKES.some(s => s.id === first) ? first : STROKES[0].id);
+  state.ready = true;
+  loadingEl.classList.add("hide");
+  resize();
+  renderNow();
+  // 나머지 스윙은 백그라운드에서 미리 받아 둔다 → 전환 0 지연
+  setTimeout(() => { for (const s of STROKES) if (s.id !== currentStroke) loadStrokeData(s.id).catch(e => console.warn(e)); }, 60);
+}
+
+// ── 이벤트 ───────────────────────────────────────────────────────────────────
+let drag = null;
+function bindEvents() {
+  canvas.addEventListener("pointerdown", e => {
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  canvas.addEventListener("pointermove", e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY;
+    state.lock = null;
+    state.az -= dx * 0.0085;
+    state.el = Math.max(-0.12, Math.min(0.72, state.el + dy * 0.004));
+    clearPresetActive();
+    state.fastFit = true; fitCamera(); state.fastFit = false;
+    renderNow();
+  });
+  const end = e => { if (drag && drag.id === e.pointerId) drag = null; };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    state.zoom = Math.max(0.7, Math.min(2.4, state.zoom * (1 - e.deltaY * 0.0012)));
+    fitCamera(); renderNow();
+  }, { passive: false });
+
+  Array.from(anglesEl.children).forEach(btn => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.preset;
+      state.az = PRESETS[key].az * D2R;
+      state.el = 0.10;
+      state.zoom = 1; state.panX = 0; state.panY = 0;
+      setPresetActive(key);
+      fitCamera(); renderNow();
+    });
+  });
+
+  playBtn.addEventListener("click", () => {
+    state.playing = !state.playing;
+    holdLeft = 0;
+    if (state.playing && state.frame >= motion.N) state.frame = 0;
+    updateTransportUI();
+  });
+  Array.from(speedsEl.children).forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.speed = parseFloat(btn.dataset.speed);
+      updateTransportUI();
+      renderNow();                                      // 3.1: 배속을 바꾸면 정지 상태에서도 180° 셔터 블러 서브프레임이 바로 보이게
+    });
+  });
+  if (shutterBtn) shutterBtn.addEventListener("click", () => {
+    state.shutter = !state.shutter;
+    shutterBtn.classList.toggle("on", state.shutter);
+    shutterBtn.textContent = state.shutter ? "◉ 180°" : "○ 180°";
+    renderNow();
+  });
+  if (slowmoBtn) slowmoBtn.addEventListener("click", () => {
+    state.slowmo = !state.slowmo;
+    slowmoBtn.classList.toggle("on", state.slowmo);
+    slowmoBtn.setAttribute("aria-pressed", state.slowmo ? "true" : "false");
+    renderNow();
+  });
+  scrubEl.addEventListener("input", () => {
+    state.playing = false;
+    setFrame(parseFloat(scrubEl.value));
+    renderNow();
+  });
+  window.addEventListener("keydown", e => {
+    if (e.key === " ") { e.preventDefault(); playBtn.click(); }
+    else if (e.key === "ArrowRight") { state.playing = false; setFrame(Math.min(motion.N, state.frame + (e.shiftKey ? 1 : 10))); renderNow(); }
+    else if (e.key === "ArrowLeft") { state.playing = false; setFrame(Math.max(0, state.frame - (e.shiftKey ? 1 : 10))); renderNow(); }
+    else if (/^[1-9]$/.test(e.key)) { const si = parseInt(e.key, 10) - 1; if (si < STAGES.length) setStage(si); }
+  });
+}
+
+let lastTs = 0;
+const HOLD_SEC = 0.4;                 // v3.7: 피니시 밸런스 홀드 — 마지막 프레임(motion.N)을 0.4 s 보여준 뒤 0 으로 루프
+let holdLeft = 0;                     // 남은 홀드 시간(s)
+// v3.8: 0.08× 임팩트 슬로모션 — drop → contact 구간에서만 배속에 0.08× 를 smootherstep 으로 부드럽게 적용
+//   (fh 60 ms · bh1 50 ms · bh2 40 ms · serve drop 1256 → contact 1420). 4단계(발리·스매치)는 contact−60 ms 부터.
+const SLOWMO_RATE = 0.08, SLOWMO_RAMP_MS = 30;
+function slowmoWindow() {
+  if (!motion) return null;
+  const st = (motion.meta && motion.meta.stages) || {};
+  if (st.contact === undefined) return null;
+  return { drop: st.drop !== undefined ? st.drop : Math.max(0, st.contact - 60), contact: st.contact };
+}
+function slowmoMultiplier(f) {
+  if (!state.slowmo) return 1;
+  const w = slowmoWindow(); if (!w) return 1;
+  const k = smootherstep01(w.drop - SLOWMO_RAMP_MS, w.drop, f) * (1 - smootherstep01(w.contact, w.contact + SLOWMO_RAMP_MS, f));
+  return 1 - (1 - SLOWMO_RATE) * k;
+}
+function tick(ts) {
+  requestAnimationFrame(tick);
+  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0;
+  lastTs = ts;
+  if (!state.ready) return;
+  if (state.playing) {
+    if (holdLeft > 0) {
+      holdLeft = Math.max(0, holdLeft - dt);
+      state.frame = holdLeft > 0 ? motion.N : 0;       // 홀드가 끝나면 깔끔하게 0 으로
+    } else {
+      state.frame += dt * motion.fps * state.speed * slowmoMultiplier(state.frame);
+      if (state.frame >= motion.N) { state.frame = motion.N; holdLeft = HOLD_SEC; }
+    }
+    state.dirty = true;
+  }
+  if (state.dirty) { state.dirty = false; renderNow(); }
+}
+
+// ── 검증/스크린샷용 API ──────────────────────────────────────────────────────
+function shoeTipAt(frame) {
+  const f = Math.round(frame), fr = motion.frames[Math.max(0, Math.min(motion.N, f))];
+  return { left: fr.tipL, right: fr.tipR };
+}
+// v2.1: 손바닥 피부 정점(hand_l / hand_r 지배) ↔ 핸들 원통 표면 거리 — 그립 밀착도 검증
+let _palmIdx = null;
+function palmSampleIdx() {
+  if (_palmIdx) return _palmIdx;
+  let sm = null; rig.group.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+  const g = sm.geometry, pos = g.attributes.position, J = g.attributes.skinIndex, W = g.attributes.skinWeight;
+  const bones = sm.skeleton.bones;
+  const out = { sm, L: [], R: [] };
+  for (let i = 0; i < pos.count; i++) {
+    let bi = 0, bw = 0;
+    for (let k = 0; k < 4; k++) { const w = W.getComponent(i, k); if (w > bw) { bw = w; bi = J.getComponent(i, k); } }
+    const nm = bones[bi] ? bones[bi].name : "";
+    if (nm === "hand_l") out.L.push(i); else if (nm === "hand_r") out.R.push(i);
+  }
+  _palmIdx = out; return out;
+}
+const _pgv = new THREE.Vector3();
+function palmGapOf(side, B, S) {
+  const P = palmSampleIdx(), sm = P.sm, idx = P[side];
+  const scale = DIM.racketScale;
+  const handleR = (along) => {
+    const y = along / scale;
+    if (y < 0.02) return 0.034 * scale;
+    let r = (0.031 - (0.031 - 0.026) * ((Math.max(0.01, Math.min(0.51, y)) - 0.01) / 0.50)) * scale;
+    for (const ry of [0.055, 0.17, 0.285, 0.40]) if (Math.abs(y - ry) < 0.014) r = Math.max(r, 0.0335 * scale);
+    return r;
+  };
+  let mn = 1e9, mnAbs = 1e9;
+  for (const i of idx) {
+    sm.applyBoneTransform(i, _pgv.fromBufferAttribute(sm.geometry.attributes.position, i));
+    _pgv.applyMatrix4(sm.matrixWorld);
+    const rel = _pgv.clone().sub(B); const al = rel.dot(S);
+    const d = rel.addScaledVector(S, -al).length() - handleR(al);
+    if (d < mn) mn = d;
+    if (Math.abs(d) < mnAbs) mnAbs = Math.abs(d);
+  }
+  return { min: mn, minAbs: mnAbs, n: idx.length };
+}
+// ── 3.3: 겹쳐 보기 자동 정렬 — 표준 3D 피규어(머리 꼭대기~발)를 영상 속 선수 박스에 맞춘다 ─────
+//  target = { hFrac, footY, cx, mirror }  (0~1 정규화 · iframe 박스 = 영상 박스 비율)
+//   hFrac: 피규어 키(머리 꼭대기→발바닥) / 박스 높이 · footY: 발바닥 y / 박스 높이 · cx: 엉덩이 중심 x / 박스 폭
+function figureScreenBox() {
+  if (!motion || !camera) return null;
+  const fr = motion.sampleFrame(state.frame);
+  const proj = p => { _v.copy(p).project(camera); return { x: _v.x * 0.5 + 0.5, y: -_v.y * 0.5 + 0.5 }; };
+  const headTop = proj(new THREE.Vector3(fr.pts[0].x, fr.pts[0].y + 0.26, fr.pts[0].z));
+  const footL = proj(new THREE.Vector3(fr.pts[27].x, groundY, fr.pts[27].z));
+  const footR = proj(new THREE.Vector3(fr.pts[28].x, groundY, fr.pts[28].z));
+  const hip = proj(new THREE.Vector3((fr.pts[23].x + fr.pts[24].x) / 2, (fr.pts[23].y + fr.pts[24].y) / 2, (fr.pts[23].z + fr.pts[24].z) / 2));
+  let xl = 1e9, xr = -1e9;
+  for (let k = 0; k < 33; k++) { const q = proj(v3(fr.pts[k])); if (q.x < xl) xl = q.x; if (q.x > xr) xr = q.x; }
+  const top = headTop.y, bottom = Math.max(footL.y, footR.y);
+  return { top: +top.toFixed(4), bottom: +bottom.toFixed(4), height: +(bottom - top).toFixed(4),
+           hipX: +hip.x.toFixed(4), footX: +((footL.x + footR.x) / 2).toFixed(4), xl: +xl.toFixed(4), xr: +xr.toFixed(4), W: state.size.w, H: state.size.h };
+}
+function computeAlign(target) {
+  if (!motion || !camera || !target) { state.alignCfg = null; return null; }
+  const hFrac = Math.max(0.04, Math.min(0.98, +target.hFrac || 0.7));
+  const footY = Math.max(0.02, Math.min(1.05, +target.footY || 0.9));
+  const cx = Math.max(0.02, Math.min(0.98, +target.cx || 0.5));
+  const mirror = !!target.mirror;
+  const saveFrame = state.frame;
+  const oldCfg = state.alignCfg;
+  state.playing = false; state.lock = null; state.alignCfg = null;
+  // 기준 자세: 측면 프리셋(az 0 · el 0.10) · 확대/이동 0
+  state.az = 0; state.el = 0.10; state.mirror = mirror; state.zoom = 1; state.panX = 0; state.panY = 0;
+  const N = motion.N;
+  const samples = STAGES.map(s => Math.max(0, Math.min(N, s.frame)));
+  samples.push(0, Math.round(N * 0.5));
+  const boxes = [], worlds = [];
+  const tanHalf = Math.tan(camera.fov * D2R / 2);
+  for (const f of samples) {
+    state.frame = f; fitCamera();
+    const b = figureScreenBox();
+    if (b && isFinite(b.top) && isFinite(b.bottom) && b.height > 0.01) {
+      boxes.push(b);
+      worlds.push(b.height * 2 * state.camDist * tanHalf);   // 이 프레임 표준 피규어의 월드 높이(렌즈 단위)
+    }
+  }
+  if (!boxes.length) { state.frame = saveFrame; state.alignCfg = oldCfg; fitCamera(); renderNow(); return null; }
+  const med = k => { const a = boxes.map(b => b[k]).sort((x, y) => x - y); return a[a.length >> 1]; };
+  const top0 = med("top"), bot0 = med("bottom"), hip0 = med("hipX");
+  const h0 = bot0 - top0;
+  const wSorted = worlds.slice().sort((x, y) => x - y);
+  const hWorld = wSorted[wSorted.length >> 1];
+  // 고정 카메라 거리: 표준 피규어의 월드 높이(중앙값)가 화면 높이의 hFrac이 되도록
+  const dFixed = Math.max(2, hWorld / (2 * hFrac * tanHalf));
+  state.alignCfg = { hFrac: hFrac, footY: footY, cx: cx, mirror: mirror, dFixed: +dFixed.toFixed(4),
+    base: { top: +top0.toFixed(4), bottom: +bot0.toFixed(4), hipX: +hip0.toFixed(4), height: +h0.toFixed(4), worldHeight: +hWorld.toFixed(4) } };
+  state.frame = saveFrame;
+  fitCamera();
+  const outBox = figureScreenBox();
+  renderNow();
+  return { cfg: state.alignCfg, box: outBox, W: state.size.w, H: state.size.h };
+}
+window.__pro = {
+  ready: () => state.ready,
+  error: () => state.error,
+  glLost: () => !!state.glLost,
+  strokes: () => STROKES.map(s => ({ id: s.id, ko: s.ko, en: s.en })),
+  stroke: () => currentStroke,
+  setStroke(id) { return switchStroke(id).then(() => currentStroke); },
+  setBadge(html) { if (cleanBadgeEl) cleanBadgeEl.innerHTML = html || ""; renderNow(); return true; },
+  stages: () => STAGES.map(s => ({ key: s.key, num: s.num, en: s.en, ko: s.ko || "", frame: s.frame, range: s.range, ribbon: s.ribbon || 0, desc: s.desc })),
+  setStage(i) { setStage(i); return state.frame; },
+  setFrame(f) { state.playing = false; setFrame(f); renderNow(); return state.frame; },
+  setPreset(key) {
+    if (!PRESETS[key]) return false;
+    state.lock = null;
+    state.az = PRESETS[key].az * D2R; state.el = 0.10; state.zoom = 1; state.panX = 0; state.panY = 0;
+    setPresetActive(key); fitCamera(); renderNow(); return true;
+  },
+  setAz(azDeg, el) {
+    state.lock = null;
+    state.az = azDeg * D2R; if (el !== undefined) state.el = el;
+    clearPresetActive(); fitCamera(); renderNow(); return true;
+  },
+  focus(p, dist, azDeg, el) {
+    if (azDeg !== undefined) state.az = azDeg * D2R;
+    if (el !== undefined) state.el = el;
+    state.lock = { p: new THREE.Vector3(p[0], p[1], p[2]), dist: dist || 3 };
+    state.zoom = 1; state.panX = 0; state.panY = 0;
+    clearPresetActive(); fitCamera(); renderNow(); return true;
+  },
+  unlock() { state.lock = null; fitCamera(); return true; },
+  // 3.3: 겹쳐 보기 자동 정렬·좌우 반전 API
+  setAlign(target) { return computeAlign(target); },
+  figureBox() { return figureScreenBox(); },
+  alignCfg() { return state.alignCfg ? JSON.parse(JSON.stringify(state.alignCfg)) : null; },
+  setMirror(on) {
+    const m = !!on;
+    if (state.alignCfg) return computeAlign(Object.assign({}, state.alignCfg, { mirror: m }));
+    state.mirror = m; fitCamera(); renderNow(); return state.mirror;
+  },
+  setView(o) {
+    state.lock = null;
+    const v = o || {};
+    if (v.azDeg !== undefined) state.az = v.azDeg * D2R;
+    if (v.el !== undefined) state.el = v.el;
+    if (v.zoom !== undefined) state.zoom = v.zoom;
+    if (v.panX !== undefined) state.panX = v.panX;
+    if (v.panY !== undefined) state.panY = v.panY;
+    clearPresetActive(); fitCamera(); renderNow(); return true;
+  },
+  play(on) { state.playing = !!on; if (!state.playing) holdLeft = 0; updateTransportUI(); return state.playing; },
+  setSpeed(s) { state.speed = s; updateTransportUI(); renderNow(); return state.speed; },
+  setShutter(on) { state.shutter = !!on; if (shutterBtn) { shutterBtn.classList.toggle("on", state.shutter); shutterBtn.textContent = state.shutter ? "◉ 180°" : "○ 180°"; } renderNow(); return state.shutter; },
+  shutterInfo() { return state.shutterInfo; },
+  resetUI() { state.lock = null; state.zoom = 1; state.panX = 0; state.panY = 0; state.el = 0.10; },
+  setClean(on) {
+    state.clean = !!on;
+    const app = document.getElementById("app");
+    if (app) app.classList.toggle("clean", state.clean);
+    fitCamera(); renderNow();
+    return state.clean;
+  },
+  setTime(t) { state.playing = false; setFrame(clampN(t * motion.fps)); renderNow(); return state.frame; },
+  spline() {
+    return { version: motion.meta.version, knots: motion.knots, knotFps: motion.knotFps, knotStepMs: motion.knotStepMs, order: motion.order,
+      continuous: motion.continuous, fps: motion.fps, N: motion.N, duration: motion.duration, binaryBytes: motion.Y.byteLength,
+      bytesPerKnot: motion.meta.buffer.floatsPerFrame * 4, virtualSubStepMs: motion.meta.virtual.subStepMs, virtualSubGridHz: motion.meta.virtual.subGridHz };
+  },
+  // v4.1: exact floating-point sample of the shipped C² evaluation (no rounding) — used by the 100 kHz C² proof
+  sampleExact(t) {
+    const tt = Math.max(0, Math.min(motion.duration, t));
+    const fr = motion.sampleAtTime(tt);
+    return { t: tt, head: fr.racket.head.slice(), wristR: [fr.pts[16].x, fr.pts[16].y, fr.pts[16].z],
+      nose: [fr.pts[0].x, fr.pts[0].y, fr.pts[0].z],
+      pelvis: [(fr.pts[23].x + fr.pts[24].x) / 2, (fr.pts[23].y + fr.pts[24].y) / 2, (fr.pts[23].z + fr.pts[24].z) / 2],
+      shaft: fr.shaft.toArray(), normal: fr.face.toArray(), liftY: fr.liftY, ball: fr.ball.slice() };
+  },
+  // v4.1: JS-side C² check on the 100,000 Hz grid (0.01 ms) — racket head + wristR, computed in-browser from the shipped spline
+  c2Grid(t0, t1, dtMs) {
+    const dt = dtMs / 1000, n = Math.round((t1 - t0) / dt) + 1, M2 = RIG_UNIT_M;
+    const chans = { head: [225, 226, 227], wristR: [48, 49, 50], wristL: [45, 46, 47] };   // v2.1: 왼손목(베이크 pts[15]) 포함
+    const out = {};
+    for (const name in chans) {
+      const [cx, cy, cz] = chans[name];
+      const P = new Float64Array(n * 3);
+      for (let k = 0; k < n; k++) { const t = t0 + k * dt; P[k * 3] = motion.evalChannel(t, cx) * M2; P[k * 3 + 1] = motion.evalChannel(t, cy) * M2; P[k * 3 + 2] = motion.evalChannel(t, cz) * M2; }
+      let angMax = 0, angSum = 0, angN = 0, angP95 = 0, aMax = 0, daMax = 0, spMax = 0;
+      const angs = [];
+      let vx = 0, vy = 0, vz = 0, px = 0, py = 0, pz = 0, ax = 0, ay = 0, az = 0, haveV = false;
+      for (let k = 0; k < n; k++) {
+        const x = P[k * 3], y = P[k * 3 + 1], z = P[k * 3 + 2];
+        if (k > 0) {
+          const nvx = (x - px) / dt, nvy = (y - py) / dt, nvz = (z - pz) / dt;
+          const sp = Math.hypot(nvx, nvy, nvz); if (sp > spMax) spMax = sp;
+          if (haveV) {
+            const s0 = Math.hypot(vx, vy, vz);
+            const dot = (vx * nvx + vy * nvy + vz * nvz) / (s0 * sp + 1e-12);
+            const ang = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+            if (s0 > 1 && sp > 1) { angs.push(ang); angSum += ang; angN++; if (ang > angMax) angMax = ang; }
+            const nax = (nvx - vx) / dt, nay = (nvy - vy) / dt, naz = (nvz - vz) / dt;
+            const am = Math.hypot(nax, nay, naz); if (am > aMax) aMax = am;
+            if (k > 2) { const da = Math.hypot(nax - ax, nay - ay, naz - az); if (da > daMax) daMax = da; }
+            ax = nax; ay = nay; az = naz;
+          }
+          vx = nvx; vy = nvy; vz = nvz; haveV = true;
+        }
+        px = x; py = y; pz = z;
+      }
+      angs.sort((a, b) => a - b);
+      angP95 = angs.length ? angs[Math.floor(angs.length * 0.95)] : 0;
+      out[name] = { samples: n, angMeanDeg: angN ? angSum / angN : 0, angP95Deg: angP95, angMaxDeg: angMax, accelMax_mps2: aMax, accelStepJumpMax_mps2: daMax, speedMax_mps: spMax };
+    }
+    return out;
+  },
+  // v4.1: camera framing continuity probe (continuous fit params along the 0.15× 60 fps schedule)
+  camSeries(t0, t1, dtMs) {
+    const dt = dtMs / 1000, out = [];
+    for (let t = t0; t <= t1 + 1e-12; t += dt) { state.playing = false; state.frame = clampN(t * motion.fps); fitCamera(); out.push([state.camDist, state.camTarget.x, state.camTarget.y, state.camTarget.z]); }
+    return out;
+  },
+  info() {
+    return { stroke: currentStroke, ko: motion.meta.ko, en: motion.meta.en, fps: motion.fps, N: motion.N, duration: motion.duration,
+      meta: motion.meta, keys: motion.keys, source: motion.meta.source, metrics: motion.meta.metrics,
+      ball: motion.meta.ball, contactPoint: motion.meta.contactPoint, court: COURT_M, unitsPerMeter: U, rigUnitM: RIG_UNIT_M, floorY: groundY };
+  },
+  keyMetrics() { return motion.keys.map(k => { const i = Math.round(k.t * motion.fps); const p = poseMetrics(motion.frames[i]); return { name: k.name, t: k.t, frame: i, ...p }; }); },
+  metrics(frame) { return poseMetrics(motion.sampleAtTime((frame === undefined ? state.frame : frame) / motion.fps)); },
+  stageFrame(i) { return STAGES[i].frame; },
+  // v3.1 그립 검증: 실제 렌더 상태(applyGripWrap 반영)에서 손가락 관절·손끝의 핸들 축 거리/중심선 반경 비교
+  gripCheck(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const fr = motion.frames[f], rk = fr.racket;
+    const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+    const G = new THREE.Vector3(rk.grip[0], rk.grip[1], rk.grip[2]);
+    const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+    const scale = DIM.racketScale;
+    const throatMode = !!(motion.meta.leftGrip && motion.meta.leftGrip.mode === "throat");
+    const handleR = (along) => racketRadiusAt(along, scale, throatMode);
+    const meas = (p) => { const rel = p.clone().sub(B); const al = rel.dot(S); return { along: +al.toFixed(3), dist: +(rel.addScaledVector(S, -al).length()).toFixed(3), handleR: +handleR(al).toFixed(3) }; };
+    const fingers = {}, fingerToAxis = {};
+    let tipClear = { min: 1e9, max: -1e9 };
+    for (const fn of Object.keys(rig.fingers || {})) {
+      const F = rig.fingers[fn]; const out = {};
+      const p3 = rig.bones[F.names[2]];
+      const q3 = p3.getWorldQuaternion(new THREE.Quaternion());
+      const tipDir = rig.fingerAim[F.names[2]].clone().applyQuaternion(q3).normalize();
+      const tipPos = p3.getWorldPosition(new THREE.Vector3()).addScaledVector(tipDir, F.L[2]);
+      const j3 = meas(p3.getWorldPosition(new THREE.Vector3())); const tp = meas(tipPos);
+      const j2 = meas(rig.bones[F.names[1]].getWorldPosition(new THREE.Vector3()));
+      out["02"] = j2; out["03"] = j3; out["tip"] = tp; out.rf = F.rf;
+      out.clear03 = +(j3.dist - j3.handleR).toFixed(3);      // 손가락 중심선 여유(>= rf 근처면 밀착, <0 관통)
+      out.clearTip = +(tp.dist - tp.handleR).toFixed(3);
+      out.gapTipPad = +(tp.dist - tp.handleR - F.rf).toFixed(3);   // 패드 표면 기준 틈새(0≈밀착)
+      fingers[fn] = out;
+      fingerToAxis[F.names[2]] = j3.dist;
+      tipClear.min = Math.min(tipClear.min, out.clearTip); tipClear.max = Math.max(tipClear.max, out.clearTip);
+    }
+    const wrist = rig.bones.hand_r.getWorldPosition(new THREE.Vector3());
+    const wm = meas(wrist);
+    return { frame: f, wristToAxis: wm.dist, wristAlongHandle: wm.along, fingerToAxis, fingers,
+      tipClearMin: +tipClear.min.toFixed(3), tipClearMax: +tipClear.max.toFixed(3),
+      buttCapAlong: +(B.clone().sub(G).dot(S)).toFixed(3), grip: rk.grip, head: rk.head, shaft: rk.shaft, normal: rk.normal };
+  },
+  // v2.1: 왼손 그립 검증(양손 백핸드) — 실제 렌더 상태(applyLeftGrip 후)에서 왼손 5손가락·손목·손바닥을 핸들 기준으로 잰다.
+  gripCheckL(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const fr = motion.frames[f], rk = fr.racket;
+    const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+    const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+    const scale = DIM.racketScale;
+    const throatMode = !!(motion.meta.leftGrip && motion.meta.leftGrip.mode === "throat");
+    const handleR = (along) => racketRadiusAt(along, scale, throatMode);
+    const meas = (p) => { const rel = p.clone().sub(B); const al = rel.dot(S); return { along: +al.toFixed(3), dist: +(rel.addScaledVector(S, -al).length()).toFixed(3), handleR: +handleR(al).toFixed(3) }; };
+    const fingers = {};
+    let tipClear = { min: 1e9, max: -1e9 }, gapAbsMax = 0;
+    for (const fn of Object.keys(rig.fingersL || {})) {
+      const F = rig.fingersL[fn]; const out = {};
+      const p3 = rig.bones[F.names[2]];
+      const q3 = p3.getWorldQuaternion(new THREE.Quaternion());
+      const tipDir = rig.fingerAimL[F.names[2]].clone().applyQuaternion(q3).normalize();
+      const tipPos = p3.getWorldPosition(new THREE.Vector3()).addScaledVector(tipDir, F.L[2]);
+      const j3 = meas(p3.getWorldPosition(new THREE.Vector3())); const tp = meas(tipPos);
+      const j2 = meas(rig.bones[F.names[1]].getWorldPosition(new THREE.Vector3()));
+      out["02"] = j2; out["03"] = j3; out["tip"] = tp; out.rf = F.rf;
+      out.clear03 = +(j3.dist - j3.handleR).toFixed(3);
+      out.clearTip = +(tp.dist - tp.handleR).toFixed(3);
+      out.gapTipPad = +(tp.dist - tp.handleR - F.rf).toFixed(3);
+      fingers[fn] = out;
+      tipClear.min = Math.min(tipClear.min, out.clearTip); tipClear.max = Math.max(tipClear.max, out.clearTip);
+      gapAbsMax = Math.max(gapAbsMax, Math.abs(out.gapTipPad));
+    }
+    const wl = rig.bones.hand_l.getWorldPosition(new THREE.Vector3());
+    const wr = rig.bones.hand_r.getWorldPosition(new THREE.Vector3());
+    const wmL = meas(wl), wmR = meas(wr);
+    const pg = palmGapOf("L", B, S), pgr = palmGapOf("R", B, S);
+    // v2.1: 손바닥 중심(오른손 GRIP 모델과 동일: 손목 + m·0.09 + aG·0.02 + p·0.06) ↔ 핸들 축 거리
+    const palmCenter = (side) => {
+      const s = side.toLowerCase();
+      const wp = (n) => rig.bones[n].getWorldPosition(new THREE.Vector3());
+      const m = wp("middle_01_" + s).sub(wp("hand_" + s)).normalize();
+      const a = wp("pinky_01_" + s).sub(wp("index_01_" + s)); a.addScaledVector(m, -a.dot(m)).normalize();
+      const p = new THREE.Vector3().crossVectors(m, a).normalize();
+      if (s === "l") p.negate();          // 왼손은 손잡이 리그의 거울상 — 교차곱 방향이 반대
+      const aG = new THREE.Vector3().crossVectors(p, m).normalize();
+      return wp("hand_" + s).addScaledVector(m, 0.09).addScaledVector(aG, 0.02).addScaledVector(p, 0.06);
+    };
+    const pcL = meas(palmCenter("L")), pcR = meas(palmCenter("R"));
+    const relL = wl.clone().sub(B); relL.addScaledVector(S, -relL.dot(S));
+    const relR = wr.clone().sub(B); relR.addScaledVector(S, -relR.dot(S));
+    return { frame: f, wristToAxis: wmL.dist, wristAlongHandle: wmL.along, wristRToAxis: wmR.dist, wristR_along: wmR.along,
+      alongDiff: +(wmL.along - wmR.along).toFixed(3), wristSep: +wl.distanceTo(wr).toFixed(4),
+      azDeltaDeg: +(Math.atan2(new THREE.Vector3().crossVectors(relL, relR).dot(S), relL.dot(relR)) * 180 / Math.PI).toFixed(1),
+      palmCenterToAxisL: pcL.dist, palmCenterAlongL: pcL.along, palmCenterToAxisR: pcR.dist, palmCenterAlongR: pcR.along,
+      palmGapL_min: +pg.min.toFixed(4), palmGapL_minAbs: +pg.minAbs.toFixed(4), palmGapR_min: +pgr.min.toFixed(4),
+      fingers, tipClearMin: +tipClear.min.toFixed(3), tipClearMax: +tipClear.max.toFixed(3), padGapAbsMax: +gapAbsMax.toFixed(4) };
+  },
+  // v2.1: 프레임 구간 왼손-핸들 시계열(긴 구간 검증용) — 렌더된 리그의 손목·팔꿈치 본 위치를 잰다
+  leftHandSeries(lo, hi, step) {
+    lo = lo === undefined ? 0 : lo; hi = hi === undefined ? motion.N : hi; step = step || 10;
+    const rows = [];
+    for (let f = lo; f <= hi; f += step) {
+      const ff = Math.max(0, Math.min(motion.N, Math.round(f)));
+      state.playing = false; state.frame = ff; renderNow();
+      const fr = motion.frames[ff], rk = fr.racket;
+      const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+      const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+      const wl = rig.bones.hand_l.getWorldPosition(new THREE.Vector3());
+      const wr = rig.bones.hand_r.getWorldPosition(new THREE.Vector3());
+      const elL = rig.bones.lowerarm_l.getWorldPosition(new THREE.Vector3());
+      const elR = rig.bones.lowerarm_r.getWorldPosition(new THREE.Vector3());
+      const enL = rig.bones.upperarm_l.getWorldPosition(new THREE.Vector3()).sub(elL).normalize();
+      const wrnL = wl.clone().sub(elL).normalize();
+      const elbowL = Math.acos(Math.max(-1, Math.min(1, enL.dot(wrnL)))) * 180 / Math.PI;
+      const relL = wl.clone().sub(B); const aL = relL.dot(S); relL.addScaledVector(S, -aL);
+      const relR = wr.clone().sub(B); const aR = relR.dot(S); relR.addScaledVector(S, -aR);
+      rows.push({ f: ff, perpL: +(relL.length() * 44.072).toFixed(2), alongL: +(aL * 44.072).toFixed(2), alongDiff: +((aL - aR) * 44.072).toFixed(2),
+        wristSep: +(wl.distanceTo(wr) * 44.072).toFixed(2), elbowL: +elbowL.toFixed(1), wristL: wl.toArray().map(v => +(v * 44.072).toFixed(1)),
+        elbowLPos: elL.toArray().map(v => +(v * 44.072).toFixed(1)), shoLPos: rig.bones.upperarm_l.getWorldPosition(new THREE.Vector3()).toArray().map(v => +(v * 44.072).toFixed(1)) });
+    }
+    return rows;
+  },
+  // v2.2: 왼손 프레임(손목 비틀림·굽힘·손바닥 법선) — 렌더된 리그의 hand_l 본에서 직접
+  handFrameL(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const bp = n => rig.bones[n].getWorldPosition(new THREE.Vector3());
+    const wr = bp("hand_l"), el = bp("lowerarm_l");
+    const m = bp("middle_01_l").sub(wr).normalize();
+    const a = bp("pinky_01_l").sub(bp("index_01_l")); a.addScaledVector(m, -a.dot(m)).normalize();
+    const p = new THREE.Vector3().crossVectors(m, a).normalize().negate();      // 왼손 거울상
+    const v = wr.clone().sub(el).normalize();                                    // 전완 방향(팔꿈치→손목)
+    const bend = Math.acos(Math.max(-1, Math.min(1, m.dot(v)))) * 180 / Math.PI;
+    const q = rig.bones.hand_l.getWorldQuaternion(new THREE.Quaternion());
+    return { q: [q.x, q.y, q.z, q.w], forearmDir: [v.x, v.y, v.z], palmNormal: [p.x, p.y, p.z],
+      handDir: [m.x, m.y, m.z], wristBendDeg: +bend.toFixed(2) };
+  },
+  debugBones(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    const fr = motion.frames[f];
+    applyPose(rig, fr.nominal.pts, fr.nominal.frame);
+    applyRightHand(rig, fr.hand);
+    const out = {};
+    for (const n of ["pelvis", "spine_01", "spine_02", "spine_03", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r", "neck_01", "head", "hand_r"]) {
+      if (rig.bones[n]) { const p = rig.bones[n].getWorldPosition(new THREE.Vector3()); out[n] = [+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)]; }
+    }
+    out._midSho = [+((fr.nominal.pts[11].x + fr.nominal.pts[12].x) / 2).toFixed(3), +((fr.nominal.pts[11].y + fr.nominal.pts[12].y) / 2).toFixed(3), +((fr.nominal.pts[11].z + fr.nominal.pts[12].z) / 2).toFixed(3)];
+    out._shoL = fr.nominal.pts[11]; out._shoR = fr.nominal.pts[12]; out._hips = fr.nominal.pts[23];
+    return out;
+  },
+  raw(f) {
+    const i = Math.max(0, Math.min(motion.N, Math.round(f === undefined ? state.frame : f)));
+    const fr = motion.frames[i], n = fr.nominal;
+    return { idx: i, frame: n.frame, hand: { m: fr.hand.m, p: fr.hand.p }, shaft: fr.racket.shaft, face: fr.racket.normal,
+      shoL: n.pts[11], shoR: n.pts[12], elR: n.pts[14], wrR: n.pts[16], racket: fr.racket, bakedHand: fr.hand, sock: fr.socket,
+      nominalPts: n.pts, pts: fr.pts, liftY: fr.liftY, ballHeld: fr.ballHeld, tipL: fr.tipL, tipR: fr.tipR };
+  },
+  // v3.3: 오른손목 편차(dev)·굴곡(flex) 프로필 — READY/FINISH 클램프 동일성 확인용
+  wristProfile(lo, hi, step) {
+    lo = lo === undefined ? 0 : lo; hi = hi === undefined ? motion.N : hi; step = step || 1;
+    const out = [];
+    for (let f = lo; f <= hi; f += step) {
+      const fr = motion.frames[Math.max(0, Math.min(motion.N, Math.round(f)))];
+      const m = new THREE.Vector3(fr.hand.m[0], fr.hand.m[1], fr.hand.m[2]).normalize();
+      const p0 = new THREE.Vector3(fr.hand.p[0], fr.hand.p[1], fr.hand.p[2]);
+      const p = p0.addScaledVector(m, -p0.dot(m)).normalize();
+      const z = new THREE.Vector3().crossVectors(m, p).normalize();
+      const el = new THREE.Vector3(fr.pts[14].x, fr.pts[14].y, fr.pts[14].z), wr = new THREE.Vector3(fr.pts[16].x, fr.pts[16].y, fr.pts[16].z);
+      const fd = el.sub(wr).normalize();
+      const dev = Math.atan2(fd.dot(z), Math.hypot(fd.dot(m), fd.dot(p))) / D2R;
+      const flex = Math.atan2(-fd.dot(p), Math.hypot(fd.dot(m), fd.dot(z))) / D2R;
+      const S = new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
+      out.push({ f, dev: +dev.toFixed(1), flex: +flex.toFixed(1), fwdTilt: +(Math.atan2(S.x, S.y) / D2R).toFixed(1), tiltFromVert: +(Math.acos(Math.max(-1, Math.min(1, S.y))) / D2R).toFixed(1) });
+    }
+    return out;
+  },
+  // v4.0: 라켓(샤프트·후프) ↔ 스킨 메시 최소 거리. 코어(몸통·머리·다리·오른팔/어깨·왼 위팔) / 왼손·왼 전완(READY에서 라켓목을 잡는 손 — 의도된 접촉) / 오른 전완 분리 보고
+  clipCheck(lo, hi, step) {
+    lo = lo === undefined ? 100 : lo; hi = hi === undefined ? 150 : hi; step = step || 1;
+    let sm = null; rig.group.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+    const g = sm.geometry, pos = g.attributes.position, J = g.attributes.skinIndex, W = g.attributes.skinWeight;
+    const bones = sm.skeleton.bones;
+    const coreSet = new Set(["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head", "thigh_l", "thigh_r", "calf_l", "calf_r", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r"]);
+    const leftHandSet = new Set(["lowerarm_l", "hand_l"]);
+    const coreIdx = [], foreIdx = [], handLIdx = [];
+    for (let i = 0; i < pos.count; i++) {
+      let bi = 0, bw = 0;
+      for (let k = 0; k < 4; k++) { const w = W.getComponent(i, k); if (w > bw) { bw = w; bi = J.getComponent(i, k); } }
+      const nm = bones[bi] ? bones[bi].name : "";
+      if (nm === "lowerarm_r") { if (i % 2 === 0) foreIdx.push(i); continue; }
+      if (leftHandSet.has(nm)) { if (i % 2 === 0) handLIdx.push(i); continue; }
+      if (!coreSet.has(nm)) continue;
+      const st = nm === "head" ? 8 : (nm === "spine_03" ? 3 : 2);
+      if (i % st === 0) coreIdx.push(i);
+    }
+    const v = new THREE.Vector3();
+    const collect = (idx) => { const pts = []; for (const i of idx) { sm.applyBoneTransform(i, v.fromBufferAttribute(pos, i)); v.applyMatrix4(sm.matrixWorld); pts.push(v.x, v.y, v.z); } return pts; };
+    const out = { range: [lo, hi], minBody: 1e9, minBodyFrame: -1, minBodyPart: null, minFore: 1e9, minForeFrame: -1, minHandL: 1e9, minHandLFrame: -1, frames: [] };
+    for (let f = lo; f <= hi; f += step) {
+      state.playing = false; state.frame = f; renderNow();
+      const fr = motion.frames[f], rk = fr.racket;
+      const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+      const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+      const N = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]);
+      N.addScaledVector(S, -N.dot(S)).normalize();
+      const X = new THREE.Vector3().crossVectors(S, N).normalize();
+      const sc = DIM.racketScale;
+      const headC = B.clone().addScaledVector(S, 0.86 * sc);
+      const samples = [];
+      for (const t of [0.46, 0.54, 0.62, 0.70]) samples.push(["shaft", B.clone().addScaledVector(S, t * sc)]);
+      const RX = 0.185 * sc, RY = 0.185 * 1.35 * sc;
+      for (let a = 0; a < 16; a++) { const th = a / 16 * Math.PI * 2; samples.push(["hoop", headC.clone().addScaledVector(X, RX * Math.cos(th)).addScaledVector(S, RY * Math.sin(th))]); }
+      samples.push(["hoop", headC.clone()]);
+      const body = collect(coreIdx), fore = collect(foreIdx), handL = collect(handLIdx);
+      let mb = 1e9, mbf = "", mfo = 1e9, mhl = 1e9;
+      for (const [tag, p] of samples) {
+        for (let i = 0; i < body.length; i += 3) { const d = Math.hypot(p.x - body[i], p.y - body[i + 1], p.z - body[i + 2]); if (d < mb) { mb = d; mbf = tag; } }
+        for (let i = 0; i < fore.length; i += 3) { const d = Math.hypot(p.x - fore[i], p.y - fore[i + 1], p.z - fore[i + 2]); if (d < mfo) mfo = d; }
+        for (let i = 0; i < handL.length; i += 3) { const d = Math.hypot(p.x - handL[i], p.y - handL[i + 1], p.z - handL[i + 2]); if (d < mhl) mhl = d; }
+      }
+      if (mb < out.minBody) { out.minBody = mb; out.minBodyFrame = f; out.minBodyPart = mbf; }
+      if (mfo < out.minFore) { out.minFore = mfo; out.minForeFrame = f; }
+      if (mhl < out.minHandL) { out.minHandL = mhl; out.minHandLFrame = f; }
+      out.frames.push({ f, body: +mb.toFixed(4), fore: +mfo.toFixed(4), handL: +mhl.toFixed(4) });
+    }
+    out.minBody = +out.minBody.toFixed(4); out.minFore = +out.minFore.toFixed(4); out.minHandL = +out.minHandL.toFixed(4);
+    out.minBody_m = +(out.minBody * RIG_UNIT_M).toFixed(4); out.minFore_m = +(out.minFore * RIG_UNIT_M).toFixed(4); out.minHandL_m = +(out.minHandL * RIG_UNIT_M).toFixed(4);
+    return out;
+  },
+  // v2.1: 왼팔(전완→손) 메시 ↔ 코어(몸통·머리·다리·상완) 메시 최소 거리 — 반대팔 카운터밸런스·양손 그립에서 몸통 관통 없음 확인
+  leftArmClip(lo, hi, step) {
+    lo = lo === undefined ? 0 : lo; hi = hi === undefined ? motion.N : hi; step = step || 10;
+    let sm = null; rig.group.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+    const g = sm.geometry, pos = g.attributes.position, J = g.attributes.skinIndex, W = g.attributes.skinWeight;
+    const bones = sm.skeleton.bones;
+    const coreSet = new Set(["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head", "thigh_l", "thigh_r", "calf_l", "calf_r", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r"]);
+    const armSet = new Set(["lowerarm_l", "hand_l", "index_01_l", "index_02_l", "index_03_l", "middle_01_l", "middle_03_l", "ring_01_l", "pinky_01_l", "thumb_01_l", "thumb_03_l"]);
+    const coreIdx = [], armIdx = [];
+    for (let i = 0; i < pos.count; i++) {
+      let bi = 0, bw = 0;
+      for (let k = 0; k < 4; k++) { const w = W.getComponent(i, k); if (w > bw) { bw = w; bi = J.getComponent(i, k); } }
+      const nm = bones[bi] ? bones[bi].name : "";
+      if (coreSet.has(nm)) { const st = nm === "head" ? 8 : (nm === "spine_03" ? 3 : 2); if (i % st === 0) coreIdx.push(i); }
+      else if (armSet.has(nm) && i % 2 === 0) armIdx.push(i);
+    }
+    const v = new THREE.Vector3();
+    const collect = (idx) => { const pts = []; for (const i of idx) { sm.applyBoneTransform(i, v.fromBufferAttribute(pos, i)); v.applyMatrix4(sm.matrixWorld); pts.push(v.x, v.y, v.z); } return pts; };
+    const out = { range: [lo, hi], min: 1e9, minFrame: -1, frames: [] };
+    for (let f = lo; f <= hi; f += step) {
+      state.playing = false; state.frame = f; renderNow();
+      const body = collect(coreIdx), arm = collect(armIdx);
+      let mb = 1e9;
+      for (let i = 0; i < arm.length; i += 3) for (let j = 0; j < body.length; j += 3) {
+        const d = Math.hypot(arm[i] - body[j], arm[i + 1] - body[j + 1], arm[i + 2] - body[j + 2]);
+        if (d < mb) mb = d;
+      }
+      out.frames.push({ f, d: +mb.toFixed(4) });
+      if (mb < out.min) { out.min = mb; out.minFrame = f; }
+    }
+    out.min = +out.min.toFixed(4); out.min_m = +(out.min * RIG_UNIT_M).toFixed(4);
+    return out;
+  },
+  compare(frame) {
+    // v4.1: accepts a floating-point virtual frame (0.01 ms steps) — exact spline evaluation, no rounding
+    const f = Math.max(0, Math.min(motion.N, frame === undefined ? state.frame : frame));
+    const fr = motion.sampleFrame(f);
+    const nm = fr.nominal.pts, ac = fr.pts;
+    const out = {};
+    for (const k of [0, 8, 11, 12, 13, 14, 15, 16, 19, 20, 23, 24, 25, 26, 27, 28, 31, 32]) {
+      out[k] = { nom: [nm[k].x, nm[k].y, nm[k].z].map(v => +v.toFixed(3)), act: [ac[k].x, ac[k].y, ac[k].z].map(v => +v.toFixed(3)) };
+    }
+    return { frame: f, wristR_actual: fr.wristR, racket: fr.racket, hand: fr.hand, joints: out };
+  },
+  footAt(frame) {
+    const fr = motion.frames[Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)))];
+    return { tipL: fr.tipL, tipR: fr.tipR, heelL: fr.pts[29], heelR: fr.pts[30], soleMin: fr.soleMin, soleStats: fr.soleStats, liftY: fr.liftY, groundY,
+      tipLRel: +(fr.tipL[1] - groundY).toFixed(4), tipRRel: +(fr.tipR[1] - groundY).toFixed(4),
+      baselineX: 0, centerMarkZ: 0,
+      leftX: fr.tipL[0], rightX: fr.tipR[0],
+      leftInsideCm: fr.tipL[0] * 100 * RIG_UNIT_M, rightInsideCm: fr.tipR[0] * 100 * RIG_UNIT_M };
+  },
+  soleAll() {
+    const out = { minAll: 1e9, minFrame: -1, minSide: null, belowZero: 0, liftMax: 0, worst: null, stages: {} };
+    for (const fr of motion.frames) {
+      const s = fr.soleStats, keys = { "L.min": s.L.min, "R.min": s.R.min, "L.toe": s.L.toe, "R.toe": s.R.toe, "L.heel": s.L.heel, "R.heel": s.R.heel };
+      for (const k in keys) {
+        if (keys[k] < out.minAll) { out.minAll = keys[k]; out.minFrame = fr.idx; out.minSide = k; }
+        if (keys[k] < -1e-4) out.belowZero++;
+      }
+      out.liftMax = Math.max(out.liftMax, fr.liftY || 0);
+    }
+    for (const k of ["ready", "takeback", "contact", "finish"]) {
+      const f = motion.meta.stages[k]; if (f === undefined) continue; const fr = motion.frames[f];
+      out.stages[k] = { frame: f, soleL: fr.soleStats.L, soleR: fr.soleStats.R, lift: +fr.liftY.toFixed(4) };
+    }
+    out.minAll = +out.minAll.toFixed(4); out.liftMax = +out.liftMax.toFixed(4);
+    return out;
+  },
+  court() {
+    const C = COURT_M;
+    return { baselineX: 0, centerMarkZ: 0, baselineWidthM: C.baselineW, baselineZ: [-C.doublesHalf * U, C.doublesHalf * U],
+      deuceSidelineZ: C.singlesHalf * U, deuceSidelineZ_m: C.singlesHalf, deuceSidelineX: [0, C.halfLen * U],
+      singlesHalfM: C.singlesHalf, doublesHalfM: C.doublesHalf, halfLenM: C.halfLen, serviceLineX_m: C.serviceFromBaseline,
+      unitsPerMeter: U };
+  },
+  state() {
+    const i = stageIndexForFrame(state.frame);
+    const fr = motion ? motion.sampleAtTime(state.frame / motion.fps) : null;
+    return {
+      frame: state.frame, t: state.frame / (motion ? motion.fps : 1000), virtualFrame: state.frame, stage: i, stageKey: STAGES[i].key, az: state.az / D2R, el: state.el,
+      zoom: state.zoom, camDist: state.camDist, camTarget: state.camTarget.toArray(), mirror: state.mirror,
+      size: state.size, playing: state.playing, speed: state.speed, fps: motion ? motion.fps : null, N: motion ? motion.N : null,
+      holdLeft: +holdLeft.toFixed(3), holdSec: HOLD_SEC, impactBoost: +(state.impactBoost || 0).toFixed(3),
+      slowmo: !!state.slowmo, slowmoMult: +slowmoMultiplier(state.frame).toFixed(4), slowmoRate: SLOWMO_RATE,
+      ribbonClamp: state.ribbonClamp ? { ...state.ribbonClamp } : null,
+      labels: labelPool.filter(el => el.style.display !== "none").map(el => el.textContent),
+      calls: svgCall.childElementCount, rings: svgRings.childElementCount, lines: svgLines.childElementCount,
+      racketVisible: racket ? racket.visible : false, ballVisible: ball ? ball.visible : false,
+      tossTube: tossTube ? [tossTube.visible, +tossTube.material.uniforms.uOpacity.value.toFixed(3)] : null, launchTube: launchTube ? [launchTube.visible, +launchTube.material.opacity.toFixed(3)] : null,
+      racketHead: fr ? fr.racket.head.map(v => +v.toFixed(4)) : null,
+      racketShaft: fr ? fr.shaft.toArray().map(v => +v.toFixed(4)) : null,
+      racketNormal: fr ? fr.face.toArray().map(v => +v.toFixed(4)) : null,
+      ball: fr ? fr.ball.map(v => +v.toFixed(4)) : null,
+      groundY, bodyTris: renderer.info.render.triangles, drawCalls: renderer.info.render.calls,
+      presets: Object.keys(PRESETS).map(k => ({ key: k, az: PRESETS[k].az }))
+    };
+  },
+  // v3.7: 리본 임팩트 강조 상태(심 ribbons[1] 의 색·알파·boost) + 현재 프레임의 단계 인덱스(연속 프레임 대응)
+  ribbonInfo() {
+    const cf = (motion.meta.stages && motion.meta.stages.contact !== undefined) ? motion.meta.stages.contact : motion.meta.contactFrame;
+    const pack = (r) => r ? { visible: r.mesh.visible, ...(r.last || {}) } : null;
+    return { contactFrame: cf, windowMs: 30, frame: state.frame, boost: +(state.impactBoost || 0).toFixed(3), halo: pack(ribbons[0]), core: pack(ribbons[1]),
+      burstClamp: state.ribbonClamp ? { ...state.ribbonClamp } : null, burst: { ...RIBBON_BURST } };
+  },
+  // v3.8: 슬로모션 배수 스냅샷(현재 프레임 · 구간 [drop .. contact] · 램프 ±30 ms)
+  slowmoInfo() {
+    const w = slowmoWindow();
+    const out = { slowmo: !!state.slowmo, rate: SLOWMO_RATE, rampMs: SLOWMO_RAMP_MS, window: w, multAtFrame: +slowmoMultiplier(state.frame).toFixed(4), samples: [] };
+    if (w) {
+      for (let f = Math.max(0, w.drop - 40); f <= Math.min(motion.N, w.contact + 40); f += 10) out.samples.push([f, +slowmoMultiplier(f).toFixed(4)]);
+      const inWin = (w.drop + w.contact) / 2;
+      out.multInWindow = +slowmoMultiplier(inWin).toFixed(4);
+      out.multBefore = +slowmoMultiplier(Math.max(0, w.drop - 60)).toFixed(4);
+      out.multAfter = +slowmoMultiplier(Math.min(motion.N, w.contact + 60)).toFixed(4);
+    }
+    return out;
+  },
+  stageAt(f) { const i = stageIndexForFrame(f); return { index: i, key: STAGES[i].key, num: STAGES[i].num }; },
+  project(x, y, z) { return projectPoint(new THREE.Vector3(x, y, z)); },
+  // v3.1: 현재 프레임의 화면 채움 비율(캐릭터: 지면/발→머리·라켓 최상단) + 프레이밍 진단
+  frameFit(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const W = state.size.w, H = state.size.h, fr = motion.frames[f];
+    const py = (p) => { _v.copy(p).project(camera); return (-_v.y * 0.5 + 0.5) * H; };
+    const px = (p) => { _v.copy(p).project(camera); return (_v.x * 0.5 + 0.5) * W; };
+    let top = 1e9, topWho = "";
+    for (let k = 0; k < 33; k++) { const y = py(v3(fr.pts[k])); if (y < top) { top = y; topWho = "j" + k; } }
+    const hd = { x: fr.pts[0].x, y: fr.pts[0].y + 0.26, z: fr.pts[0].z }; const yH = py(v3(hd)); if (yH < top) { top = yH; topWho = "headtop"; }
+    const rh = fr.racket.head, R = 0.30;
+    for (const q of [[rh[0] + R, rh[1], rh[2]], [rh[0] - R, rh[1], rh[2]], [rh[0], rh[1] + R, rh[2]], [rh[0], rh[1] - R, rh[2]], [rh[0], rh[1], rh[2] + R], [rh[0], rh[1], rh[2] - R]]) { const y = py(new THREE.Vector3(q[0], q[1], q[2])); if (y < top) { top = y; topWho = "racket"; } }
+    // 캐릭터 최저점: 양발(솔)과 지면(베이스라인은 제외)
+    const hz = (fr.pts[23].z + fr.pts[24].z) / 2, hx = (fr.pts[23].x + fr.pts[24].x) / 2;
+    let bot = -1e9;
+    for (const p of [[fr.pts[27].x, groundY, fr.pts[27].z], [fr.pts[28].x, groundY, fr.pts[28].z], [hx, groundY, hz]]) bot = Math.max(bot, py(new THREE.Vector3(p[0], p[1], p[2])));
+    // 콘텐츠 박스(프레이밍이 맞춘 대상: 베이스라인 포함)
+    let cb = -1e9, ct = 1e9;
+    for (const p of fit.frames[Math.max(0, Math.min(fit.frames.length - 1, Math.round(f / FIT_STEP)))]) { const y = py(p); ct = Math.min(ct, y); cb = Math.max(cb, y); }
+    return { frame: f, topPx: Math.round(top), bottomPx: Math.round(bot), topWho, figFrac: +((bot - top) / H).toFixed(3), contentFrac: +((cb - ct) / H).toFixed(3), H, W, camDist: +state.camDist.toFixed(2) };
+  },
+  // v3.4: 머리 자세(렌더된 리그 뼈) — v3.1 덮어쓰기 제거 후 실측 모캡 머리를 그대로 잰다.
+  //   pitch(+위) · yaw(0=+X 코트, + = +Z 듀스) · roll(귀선, + = 오른귀 위) · gaze(머리 정면 ↔ 공) — pass2 감사와 같은 정의.
+  headPose(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const fr = motion.sampleAtTime(f / motion.fps);
+    const hq = rig.bones.head.getWorldQuaternion(new THREE.Quaternion());
+    const fwd = rig.headFwdLocal.clone().applyQuaternion(hq).normalize();
+    const restRight = rig.rest.upperarm_r.worldP.clone().sub(rig.rest.upperarm_l.worldP).normalize();
+    const restUp = rig.rest.head.worldP.clone().sub(rig.rest.neck_01.worldP).normalize();
+    const dh = hq.clone().multiply(rig.rest.head.worldQ.clone().invert());
+    const hRight = restRight.applyQuaternion(dh).normalize();
+    const hUp = restUp.applyQuaternion(dh).normalize();
+    const hp = rig.bones.head.getWorldPosition(new THREE.Vector3());
+    const dBall = new THREE.Vector3(fr.ball[0] - hp.x, fr.ball[1] - hp.y, fr.ball[2] - hp.z).normalize();
+    const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, a.dot(b)))) / D2R;
+    return { frame: f, stroke: currentStroke, fwd: arr(fwd).map(v => +v.toFixed(3)), headRight: arr(hRight).map(v => +v.toFixed(3)), headUp: arr(hUp).map(v => +v.toFixed(3)),
+      pitch: +(Math.asin(Math.max(-1, Math.min(1, fwd.y))) / D2R).toFixed(1), yaw: +(Math.atan2(fwd.z, fwd.x) / D2R).toFixed(1),
+      roll: +(Math.asin(Math.max(-1, Math.min(1, hRight.y))) / D2R).toFixed(1), upTilt: +(Math.acos(Math.max(-1, Math.min(1, hUp.y))) / D2R).toFixed(1),
+      upFwd: +(Math.atan2(hUp.x, Math.max(1e-9, hUp.y)) / D2R).toFixed(1), gazeErr: +ang(fwd, dBall).toFixed(1),
+      ball: fr.ball.map(v => +v.toFixed(3)), headPos: [hp.x, hp.y, hp.z].map(v => +v.toFixed(3)) };
+  },
+  // v3.1: 시선(머리 정면) 진단 — v3.4: 덮어쓰기 제거 후 머리는 실측 그대로
+  gaze(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const fr = motion.sampleAtTime(f / motion.fps);
+    const hq = rig.bones.head.getWorldQuaternion(new THREE.Quaternion());
+    const fwd = rig.headFwdLocal.clone().applyQuaternion(hq).normalize();
+    const hp = rig.bones.head.getWorldPosition(new THREE.Vector3());
+    const dBall = new THREE.Vector3(fr.ball[0] - hp.x, fr.ball[1] - hp.y, fr.ball[2] - hp.z).normalize();
+    const dFace = new THREE.Vector3(1, 0, 0);
+    const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, a.dot(b)))) / D2R;
+    return { frame: f, fwd: arr(fwd).map(v => +v.toFixed(3)), ballDir: arr(dBall).map(v => +v.toFixed(3)),
+      errBall: +ang(fwd, dBall).toFixed(1), errFaceX: +ang(fwd, dFace).toFixed(1) };
+  },
+  safe() { const r = safeRect(); return { l: Math.round(r.l), t: Math.round(r.t), r: Math.round(r.r), b: Math.round(r.b), W: state.size.w, H: state.size.h, fracH: +((r.b - r.t) / state.size.h).toFixed(3) }; },
+  render() { renderNow(); return true; }
+};
+
+// 무게중심 기반 포즈 지표(검증용) — 실제 리그 관절 좌표(fr.pts)
+function poseMetrics(pose) {
+  const P = i => new THREE.Vector3(pose.pts[i].x, pose.pts[i].y, pose.pts[i].z);
+  const angDeg = (a, b, c) => {
+    const u = a.clone().sub(b), v = c.clone().sub(b);
+    const cs = Math.max(-1, Math.min(1, u.dot(v) / (u.length() * v.length() + 1e-12)));
+    return Math.acos(cs) / D2R;
+  };
+  const shoL = P(11), shoR = P(12), elL = P(13), elR = P(14), wrL = P(15), wrR = P(16);
+  const shLine = shoR.clone().sub(shoL);
+  const shTilt = Math.atan2(Math.abs(shLine.y), Math.hypot(shLine.x, shLine.z)) / D2R;
+  const rk = pose.racket;
+  return { elbowL: +angDeg(shoL, elL, wrL).toFixed(1), elbowR: +angDeg(shoR, elR, wrR).toFixed(1),
+    kneeL: +angDeg(P(23), P(25), P(27)).toFixed(1), kneeR: +angDeg(P(24), P(26), P(28)).toFixed(1),
+    shoulderTiltDeg: +shTilt.toFixed(1),
+    racketHead: rk ? rk.head.map(v => +v.toFixed(3)) : null,
+    racketShaftDir: rk ? rk.shaft.map(v => +v.toFixed(3)) : null,
+    racketNormalDir: rk ? rk.normal.map(v => +v.toFixed(3)) : null,
+    ball: pose.ball ? pose.ball.map(v => +v.toFixed(3)) : null,
+    wristR: pose.pts[16] ? [+pose.pts[16].x.toFixed(3), +pose.pts[16].y.toFixed(3), +pose.pts[16].z.toFixed(3)] : null };
+}
+
+function clampN(v) { return Math.max(0, Math.min(motion ? motion.N : 0, v)); }
+
+requestAnimationFrame(tick);
+init().catch(e => {
+  state.error = String((e && e.stack) || e);
+  const t = document.getElementById("loadingText");
+  if (t) t.textContent = "불러오기 실패: " + state.error;
+  console.error(e);
+});

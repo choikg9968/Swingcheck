@@ -1,0 +1,208 @@
+// strokes-3d-pro-v2.3 + 3.2 통합: 7종(서브 v4.2 + 6개 스윙 v2.3)
+//   5단계(READY → TAKEBACK → RACKET DROP → CONTACT → FINISH): 포핸드 · 투핸드 백 · 원핸드 백
+//   4단계(READY → TURN → CONTACT → FINISH): 포핸드 발리 · 백핸드 발리 · 스매시
+//   서브 v4.2: 5단계(TOSS → TROPHY → RACKET DROP → CONTACT → FINISH) — serve-3d-pro-v42 의 단계 정의 그대로
+//   v2.3: 라켓 헤드 노란 원(링)·CONTACT 선버스트 제거(6개 스윙 + 서브 동일) — 라켓 프레임·스트링 면이 그대로 보인다
+//   ko: 비교 카드(표준 vs 내 스윙) 임베드 HUD용 짧은 한국어 단계명
+// 모든 수치는 meta.measured (리그에 구운 실측 프레임에서 다시 잰 값)에서 채운다.
+export const STROKES = [
+  { id: "serve", ko: "서브", en: "SERVE" },
+  { id: "fh", ko: "포핸드", en: "FOREHAND" },
+  { id: "bh2", ko: "투핸드 백", en: "2H BACKHAND" },
+  { id: "bh1", ko: "원핸드 백", en: "1H BACKHAND" },
+  { id: "fhv", ko: "포핸드 발리", en: "FH VOLLEY" },
+  { id: "bhv", ko: "백핸드 발리", en: "BH VOLLEY" },
+  { id: "sm", ko: "스매시", en: "SMASH" },
+];
+
+export function isServeMeta(meta) {
+  return !!meta && (meta.id === "serve" || (!meta.id && meta.measured && meta.measured.frames && !meta.measured.stages));
+}
+
+const r1 = (x) => Math.round(x * 10) / 10;
+const f2 = (x) => (Math.round(x * 100) / 100).toFixed(2);
+
+const STAGE_KO = { ready: "준비", takeback: "테이크백", turn: "턴", toss: "토스", trophy: "트로피", drop: "라켓 드롭", contact: "임팩트", finish: "마무리" };
+function withKo(arr, tk) {
+  for (const s of arr) { if (!s.ko) s.ko = s.key === "takeback" ? (tk || STAGE_KO.takeback) : (STAGE_KO[s.key] || ""); }
+  return arr;
+}
+
+export function buildStages(meta) {
+  if (isServeMeta(meta)) return buildServeStages(meta);
+  const S = meta.stages, M = meta.measured, st = M.stages, N = meta.N, fps = meta.fps;
+  const id = meta.id;
+  const isVolley = id === "fhv" || id === "bhv";
+  const isSmash = id === "sm";
+  const isBh = id === "bh2" || id === "bh1";
+  const five = S.drop !== undefined && st.drop;
+  const mid = (a, b) => Math.round((a + b) / 2);
+  const dt = S.contact - S.takeback;
+  const peak = M.peak.speed100;
+  const cspd = M.head.contactSpeed;
+  const faceDeg = Math.round(Math.acos(Math.max(-1, Math.min(1, M.head.faceDotX || 0))) * 180 / Math.PI);
+  const bonesR = [[12, 14], [14, 16]];
+  const bonesR_L = [[12, 14], [14, 16], [11, 13], [13, 15]];
+  const bonesTK = isBh ? [[11, 13], [13, 15], [12, 14], [14, 16]] : bonesR;
+
+  const ready = {
+    key: "ready", num: 1, en: "READY", frame: S.ready, range: [0, mid(S.ready, S.takeback)], ribbon: 0,
+    desc: isVolley
+      ? `앞발을 딛고 라켓을 몸 앞에 세운 준비 자세 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
+      : isSmash
+        ? `옆으로 서서 라켓을 들고 공을 올려다보는 준비 자세 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
+      : (id === "bh2"
+        ? `양손으로 핸들을 잡은 준비 자세(왼손이 오른손 바로 위) — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}°·왼팔꿈치 ${r1(st.ready.elbowL)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
+        : `어깨너비 스탠스로 라켓을 몸 앞에 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`),
+    bones: bonesR,
+    rings: [],
+    callouts: [
+      { text: `RACKET HEAD ${f2(st.ready.headY_M)} m`, at: { racket: true }, ringU: 0.26 },
+      { text: `ELBOW ${r1(st.ready.elbowR)}°`, at: 14, ringU: 0.20 },
+    ],
+  };
+
+  const tkEn = (isVolley || isSmash) ? "TURN" : "TAKEBACK";
+  const sTb = st.takeback;
+  const shaftUp = sTb.shaft ? Math.round(Math.acos(Math.max(-1, Math.min(1, sTb.shaft.y))) * 180 / Math.PI) : null;
+  const takeback = {
+    // v3.7: 5단계 스윙은 테이크백 끝 = mid(takeback, drop) (이전 −1 이 중간 프레임을 비워 stageIndexForFrame 이 finish 로 튀었다)
+    key: "takeback", num: 2, en: tkEn, frame: S.takeback, range: [mid(S.ready, S.takeback) + 1, five ? mid(S.takeback, S.drop) : mid(S.takeback, S.contact)],
+    ribbon: five ? Math.min(240, Math.round((S.takeback - S.ready) * 0.55)) : Math.min(220, Math.round(dt * 0.35)),
+    desc: isVolley
+      ? `어깨를 돌려 라켓을 세운다(짧은 테이크백) — 라켓 헤드 ${f2(sTb.headY_M)} m · 어깨 기울기 ${r1(sTb.shTilt)}° · 오른팔꿈치 ${r1(sTb.elbowR)}°.`
+      : isSmash
+        ? `라켓을 등 뒤로 넘기며 어깨를 크게 돌린다 — 라켓 헤드 ${f2(sTb.headY_M)} m · 어깨 기울기 ${r1(sTb.shTilt)}° · 무릎 굽힘 좌 ${r1(M.knee.flexTB_L)}°·우 ${r1(M.knee.flexTB_R)}°.`
+        : five
+          ? `${id === "bh2" ? "양손 그립" : "높은 루프"} 테이크백 — 어깨 회전 ${r1(sTb.shTurn)}°·힙 코일, 라켓 헤드를 ${f2(sTb.headY_M)} m까지 세워 올림(샤프트 수직에서 ${shaftUp}°, 팁 UP) · 오른팔꿈치 ${r1(sTb.elbowR)}°${id === "bh2" ? `·왼팔꿈치 ${r1(sTb.elbowL)}°` : ""} · 무릎 굽힘 좌 ${r1(M.knee.flexTB_L)}°·우 ${r1(M.knee.flexTB_R)}°.`
+          : `어깨를 돌려 라켓을 뒤로 뺀다 — 라켓 헤드 ${f2(sTb.headY_M)} m · 어깨 기울기 ${r1(sTb.shTilt)}° · 무릎 굽힘 좌 ${r1(M.knee.flexTB_L)}°·우 ${r1(M.knee.flexTB_R)}°.`,
+    bones: bonesTK,
+    rings: [],
+    callouts: five
+      ? [
+          { text: `TAKEBACK ${f2(sTb.headY_M)} m · TIP UP`, at: { racket: true }, ringU: 0.26 },
+          { text: `SHOULDER TURN ${r1(sTb.shTurn)}°`, at: 12, ringU: 0.16 },
+          { text: `ELBOW ${r1(sTb.elbowR)}°`, at: 14, ringU: 0.22 },
+        ]
+      : [
+          { text: `${tkEn} ${f2(sTb.headY_M)} m`, at: { racket: true }, ringU: 0.26 },
+          { text: `SHOULDER TILT ${r1(sTb.shTilt)}°`, at: 12, ringU: 0.16 },
+          { text: `ELBOW ${r1(sTb.elbowR)}°`, at: 14, ringU: 0.22 },
+        ],
+  };
+
+  const contact = {
+    key: "contact", num: five ? 4 : 3, en: "CONTACT", frame: S.contact,
+    range: [five ? mid(S.drop, S.contact) + 1 : mid(S.takeback, S.contact) + 1, mid(S.contact, S.finish)],
+    ribbon: Math.max(120, dt),
+    desc: isSmash
+      ? `높은 접촉 — 라켓 헤드 접촉 속도 ${f2(cspd)} m/s(구간 최고 ${f2(peak)} m/s) · 접촉 높이 ${f2(M.head.contactY_M)} m(헤드 최고 ${f2(M.head.maxY_M)} m) · 오른팔꿈치 ${r1(st.contact.elbowR)}° · 면 법선 타겟 +X(${faceDeg}°).`
+      : isBh
+        ? `${id === "bh1" ? "원핸드 임팩트 — 오른팔을 뻗어 단단한 손목으로" : "양손 임팩트"} — 라켓 헤드 접촉 속도 ${f2(cspd)} m/s(구간 최고 ${f2(peak)} m/s) · 접촉 높이 ${f2(M.head.contactY_M)} m · 오른팔꿈치 ${r1(st.contact.elbowR)}°·왼팔꿈치 ${r1(st.contact.elbowL)}° · 면 법선 타겟 +X(${faceDeg}°).`
+        : `임팩트 — 라켓 헤드 접촉 속도 ${f2(cspd)} m/s(구간 최고 ${f2(peak)} m/s) · 접촉 높이 ${f2(M.head.contactY_M)} m · 어깨 기울기 ${r1(st.contact.shTilt)}° · 오른팔꿈치 ${r1(st.contact.elbowR)}° · 면 법선 타겟 +X(${faceDeg}°).`,
+    bones: isBh ? bonesR_L : bonesR,
+    rings: [],
+    callouts: [
+      { text: `CONTACT HEAD ${f2(cspd)} m/s`, at: { racket: true }, ringU: 0.28 },
+      { text: `CONTACT ${f2(M.head.contactY_M)} m`, at: 16, ringU: 0.20 },
+      { text: `FACE +X ${faceDeg}°`, at: { mid: [14, 16] } },
+    ],
+  };
+
+  const finish = {
+    key: "finish", num: five ? 5 : 4, en: "FINISH", frame: S.finish, range: [mid(S.contact, S.finish) + 1, N],
+    ribbon: Math.min(460, Math.round((S.finish - S.takeback) * 0.9)),
+    desc: isVolley
+      ? `라켓이 앞으로 뻗어 나가며 마무리 — 라켓 헤드 ${f2(st.finish.headY_M)} m · 무릎 좌 ${r1(st.finish.kneeL)}°·우 ${r1(st.finish.kneeR)}°.`
+      : isSmash
+        ? `오른쪽 아래로 내려찍으며 마무리 — 라켓 헤드 ${f2(st.finish.headY_M)} m · 무릎 좌 ${r1(st.finish.kneeL)}°·우 ${r1(st.finish.kneeR)}°.`
+          : id === "bh1"
+          ? `라켓이 어깨 위로 높게 쓸어 올라가며 마무리 — 왼팔(반대팔)은 한 평면으로 뒤(−X)·밖으로 뻗어균형(팔꿈치 150–168° 잠금) · 라켓 헤드 ${f2(st.finish.headY_M)} m · 오른팔꿈치 ${r1(st.finish.elbowR)}°·왼팔꿈치 ${r1(st.finish.elbowL)}° · 무릎 좌 ${r1(st.finish.kneeL)}°·우 ${r1(st.finish.kneeR)}°.`
+          : (id === "bh2"
+            ? `양손으로 핸들을 끝까지 잡고 라켓이 오른어깨 위로 감기며 마무리(컴팩트 투핸드 피니시) — 라켓 헤드 ${f2(st.finish.headY_M)} m · 어깨 회전 ${r1(st.finish.shTurn)}° · 왼팔꿈치 ${r1(st.finish.elbowL)}° · 무릎 좌 ${r1(st.finish.kneeL)}°·우 ${r1(st.finish.kneeR)}°.`
+            : `라켓이 몸 반대쪽 위로 감기며 마무리 — 라켓 헤드 ${f2(st.finish.headY_M)} m · 어깨 회전 ${r1(st.finish.shTurn)}° · 무릎 좌 ${r1(st.finish.kneeL)}°·우 ${r1(st.finish.kneeR)}°.`),
+    bones: isBh ? bonesR_L : bonesR,
+    rings: [],
+    callouts: [
+      { text: `FINISH ${f2(st.finish.headY_M)} m`, at: { racket: true }, ringU: 0.26 },
+      { text: `KNEE L${r1(st.finish.kneeL)}°·R${r1(st.finish.kneeR)}°`, at: 25, ringU: 0.20 },
+    ],
+  };
+
+  const tkKo = (isVolley || isSmash) ? "턴" : "테이크백";
+  if (!five) return withKo([ready, takeback, contact, finish], tkKo);
+
+  // ── 3단계: RACKET DROP (볼 아래로 라켓 헤드가 떨어지는 슬롯) ──
+  const sDr = st.drop;
+  const belowWrist = +(sDr.wristY_M - sDr.headY_M).toFixed(2);
+  const buttFwd = sDr.shaft ? -sDr.shaft.x : 0;                 // 샤프트가 뒤(−X)로 기울수록 버트캡이 앞(+X)을 향한다
+  const dtDrop = S.contact - S.drop;
+  const vsContact = sDr.headY_M <= M.head.contactY_M
+    ? `접촉 높이(${f2(M.head.contactY_M)} m)보다 ${f2(M.head.contactY_M - sDr.headY_M)} m 아래`
+    : `접촉 높이(${f2(M.head.contactY_M)} m)보다 ${f2(sDr.headY_M - M.head.contactY_M)} m 위(릴리스 직전 최저점)`;
+  const drop = {
+    key: "drop", num: 3, en: "RACKET DROP", frame: S.drop,
+    range: [mid(S.takeback, S.drop) + 1, mid(S.drop, S.contact)],
+    ribbon: Math.max(90, Math.round(S.drop - S.takeback)),
+    bones: isBh ? bonesR_L : bonesR,
+    rings: [],
+    desc: `라켓 헤드가 ${f2(sDr.headY_M)} m까지 떨어지는 슬롯 — ${vsContact} · 손목(${f2(sDr.wristY_M)} m)보다 ${f2(Math.max(0, belowWrist))} m 아래 · 버트캡이 앞(+X)을 향함(샤프트 앞기울기 ${Math.round(buttFwd * 100)}%) · 어깨 회전 ${r1(sDr.shTurn)}° · 오른팔꿈치 ${r1(sDr.elbowR)}°${id === "bh2" ? `·왼팔꿈치 ${r1(sDr.elbowL)}° (양손 고정)` : ""} · 접촉 ${Math.round(dtDrop)} ms 전.`,
+    callouts: [
+      { text: `DROP ${f2(sDr.headY_M)} m${sDr.headY_M <= M.head.contactY_M ? " · BELOW BALL" : " · SLOT"}`, at: { racket: true }, ringU: 0.24 },
+      { text: `BUTT CAP FWD`, at: 16, ringU: 0.18 },
+      { text: `CONTACT −${Math.round(dtDrop)} ms`, at: { racket: true }, ringU: 0.30 },
+    ],
+  };
+  return withKo([ready, takeback, drop, contact, finish], tkKo);
+}
+
+// ── 서브 v4.2 단계 (serve-3d-pro-v42/js/app.js buildStages 그대로) ──────────────
+export function buildServeStages(meta) {
+  const M = meta.measured, S = M.frames, N = meta.N;
+  const bm = M.ball;
+  const rng = (a, b) => [a, b];
+  return withKo([
+    { key: "toss", num: 1, en: "TOSS", frame: S.toss, range: rng(0, Math.round((S.toss + S.trophy) / 2)), ribbon: 0,
+      desc: "토스 손이 공을 떠나 보냅니다 — 실측 왼손 감속 프레임에서 릴리스.",
+      bones: [[11, 13], [13, 15], [15, 19]],
+      rings: [],
+      callouts: [
+        { text: `TOSS ARM ${r1(M.elbow.tossL)}°`, at: { mid: [13, 15] } },
+        { text: `RELEASE ${bm.releaseM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
+      ] },
+    { key: "trophy", num: 2, en: "TROPHY", frame: S.trophy, range: rng(Math.round((S.toss + S.trophy) / 2) + 1, Math.round((S.trophy + S.drop) / 2)), ribbon: 0,
+      desc: `무릎 최대 굴곡(좌 ${r1(M.knee.flexL)}° · 우 ${r1(M.knee.flexR)}°) · 라켓 샤프트 ${r1(M.trophy.shaftDegHoriz)}° 상방 — 공은 정점에서 멈춥니다.`,
+      bones: [[11, 13], [13, 15], [15, 19], [12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `KNEE FLEX L${r1(M.knee.flexL)}°·R${r1(M.knee.flexR)}°`, at: 25, ringU: 0.30 },
+        { text: `SHOULDER TILT ${r1(M.shoulderTilt.trophy)}°`, at: 12, ringU: 0.16 },
+        { text: `BALL APEX ${bm.apexM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
+      ] },
+    { key: "drop", num: 3, en: "RACKET DROP", frame: S.drop, range: rng(Math.round((S.trophy + S.drop) / 2) + 1, Math.round((S.drop + S.contact) / 2)), ribbon: Math.max(80, S.drop - S.trophy),
+      desc: `라켓 헤드가 등 뒤 최저점(${M.head.dropY_M.toFixed(2)} m) — 손목을 젖힌 채 팔이 코일링합니다.`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `ELBOW ${r1(M.elbow.dropR)}°`, at: 14, ringU: 0.24 },
+        { text: `HEAD LOW ${M.head.dropY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.24 },
+      ] },
+    { key: "contact", num: 4, en: "CONTACT", frame: S.contact, range: rng(Math.round((S.drop + S.contact) / 2) + 1, Math.round((S.contact + S.finish) / 2)), ribbon: Math.max(80, S.contact - S.drop),
+      desc: `라켓 헤드 최고속 ${M.head.peakSpeed} m/s · 최고점 ${M.head.maxY_M.toFixed(2)} m — 샤프트가 수직을 지나 앞(+${M.shaft.contact.fwdTilt}°)으로 기울는 컨택트, 면 법선 +X(타겟).`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      callouts: [
+        { text: `HEAD ${M.head.peakSpeed} m/s · ${M.head.maxY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.26 },
+        { text: `FULL REACH ${r1(M.elbow.contactR)}°`, at: { mid: [14, 16] } },
+      ] },
+    { key: "finish", num: 5, en: "FINISH", frame: S.finish, range: rng(Math.round((S.contact + S.finish) / 2) + 1, N),
+      desc: `왼발이 베이스라인 안 ${M.foot.landingInsideCm} cm에 착지 — 오른발이 뒤로 차오르며 마무리.`,
+      bones: [[12, 14], [14, 16]],
+      rings: [],
+      ribbon: 460,   // v3.7: 중복 선언 ribbon: 46 제거 (마지막 460 만 유효하던 죽은 키)
+      callouts: [
+        { text: `LAND +${M.foot.landingInsideCm} cm INSIDE`, at: { mid: [27, 31] }, ringU: 0.40 },
+        { text: "FINISH ACROSS", at: { mid: [14, 16] } },
+      ] },
+  ]);
+}

@@ -1,0 +1,437 @@
+// 판정·지표·레슨의 단일 출처.
+// - measure(): 3D world landmark 시계열 → 비교 지표 값
+// - judge():   유일한 판정 함수 (표·요약·원포인트 레슨·드릴이 모두 이 결과만 사용)
+// - evaluate(): 종목 스펙 + 측정값 → rows / top(가장 큰 이탈 1개) / score / grade
+import { IDX, SIDES, pt, sub, add, mul, dot, len, norm, dist, mid, angleDeg, yawDeg, wrap180, yawDiff, isFiniteNum } from "./geom.js";
+import { STANDARD, METRIC_INFO, STD_BADGE, bandOf } from "./standard.js";
+
+function P(f, i) {
+  if (!f || !f.wlm) return null;
+  const p = f.wlm[i];
+  if (!p) return null;
+  const v = p.visibility === undefined ? 1 : p.visibility;
+  if (v < 0.2) return null;
+  return { x: p.x, y: p.y, z: p.z === undefined ? 0 : p.z, v: v };
+}
+function PAny(f, i) { // visibility 무시(라인 방향 계산용 보조)
+  if (!f || !f.wlm) return null;
+  const p = f.wlm[i]; if (!p) return null;
+  return { x: p.x, y: p.y, z: p.z === undefined ? 0 : p.z, v: 1 };
+}
+function shMid(f) {
+  const a = PAny(f, IDX.lsh), b = PAny(f, IDX.rsh);
+  return a && b ? mid(a, b) : null;
+}
+function hipMid(f) {
+  const a = PAny(f, IDX.lhip), b = PAny(f, IDX.rhip);
+  return a && b ? mid(a, b) : null;
+}
+function torsoLen(f) {
+  const s = shMid(f), h = hipMid(f);
+  if (!s || !h) return NaN;
+  return dist(s, h);
+}
+function yawOfLine(a, b) { return yawDeg(a, b); }
+function shoulderYaw(f) {
+  const a = PAny(f, IDX.lsh), b = PAny(f, IDX.rsh);
+  if (!a || !b) return NaN;
+  return yawOfLine(a, b);
+}
+function hipYaw(f) {
+  const a = PAny(f, IDX.lhip), b = PAny(f, IDX.rhip);
+  if (!a || !b) return NaN;
+  return yawOfLine(a, b);
+}
+function wrapAcute(d) { d = Math.abs(wrap180(d)); return d > 90 ? 180 - d : d; }
+
+// 한 프레임의 지표 계산 함수들
+function elbowAt(f, S) {
+  const sh = P(f, S.sh), el = P(f, S.el), wr = P(f, S.wr);
+  if (!sh || !el || !wr) return NaN;
+  return angleDeg(sh, el, wr);
+}
+function kneeFlexAt(f) {
+  const legs = [[IDX.lhip, IDX.lkn, IDX.lan], [IDX.rhip, IDX.rkn, IDX.ran]];
+  let s = 0, c = 0;
+  for (const L of legs) {
+    const a = P(f, L[0]), b = P(f, L[1]), d = P(f, L[2]);
+    if (!a || !b || !d) continue;
+    const ang = angleDeg(a, b, d);
+    if (isFinite(ang)) { s += (180 - ang); c++; }
+  }
+  return c ? s / c : NaN;
+}
+function trunkTiltAt(f) {
+  const s = shMid(f), h = hipMid(f);
+  if (!s || !h) return NaN;
+  const u = sub(s, h); const l = len(u);
+  if (l < 1e-9) return NaN;
+  // MediaPipe world: y 아래 → 수직은 y축. 수직에서 기운 각.
+  let c0 = Math.abs(u.y) / l; if (c0 > 1) c0 = 1;
+  return Math.acos(c0) * 180 / Math.PI;
+}
+function wristHeightAt(f, S) {
+  const wr = P(f, S.wr), h = hipMid(f);
+  if (!wr || !h) return NaN;
+  const tl = torsoLen(f);
+  if (!(tl > 0)) return NaN;
+  // y가 아래이므로 골반보다 손목이 위면 hip.y - wr.y > 0
+  return (h.y - wr.y) / tl;
+}
+// 타점 어깨 거상: 몸통 축(골반→어깨)과 어깨→팔꿈치가 이루는 각(0°=팔을 몸통에 붙여 내림, 180°=위로 뻗음)
+function shoulderElevAt(f, S) {
+  const h = hipMid(f), sh = P(f, S.sh), el = P(f, S.el);
+  if (!h || !sh || !el) return NaN;
+  return angleDeg(h, sh, el);
+}
+function sepAt(f) {
+  const sy = shoulderYaw(f), hy = hipYaw(f);
+  if (!isFinite(sy) || !isFinite(hy)) return NaN;
+  return wrapAcute(sy - hy);
+}
+function forwardVecAt(f, S) {
+  // 발끝 - 뒤꿈치 방향 = 선수가 향한 앞쪽 (수평)
+  let vx = 0, vz = 0, c = 0;
+  for (const pair of [[S.heel, S.foot], [S.otherHeel, S.otherFoot]]) {
+    const h = PAny(f, pair[0]), t = PAny(f, pair[1]);
+    if (!h || !t) continue;
+    const dx = t.x - h.x, dz = t.z - h.z, l = Math.hypot(dx, dz);
+    if (l < 1e-6) continue;
+    vx += dx / l; vz += dz / l; c++;
+  }
+  if (!c) return null;
+  const l = Math.hypot(vx, vz); if (l < 1e-6) return null;
+  return { x: vx / l, z: vz / l };
+}
+
+function avgAround(frames, center, fn) {
+  let s = 0, c = 0;
+  for (let d = -1; d <= 1; d++) {
+    const i = center + d;
+    if (i < 0 || i >= frames.length) continue;
+    const v = fn(frames[i]);
+    if (isFiniteNum(v)) { s += v; c++; }
+  }
+  return c ? s / c : NaN;
+}
+
+// 합성/사용자 시계열 공통 측정. phaseIdx = [ready, start, load, drop, impact, follow, finish]
+export function measure(frames, phaseIdx, hand) {
+  const S = SIDES[hand] || SIDES.R;
+  const ready = phaseIdx[0], load = phaseIdx[2], imp = phaseIdx[4];
+  const out = {};
+  out.elbowImpact = avgAround(frames, imp, f => elbowAt(f, S));
+  out.kneeImpact = avgAround(frames, imp, kneeFlexAt);
+  out.kneeTrophy = avgAround(frames, load, kneeFlexAt);
+  out.trunkTilt = avgAround(frames, imp, trunkTiltAt);
+  out.trunkTrophy = avgAround(frames, load, trunkTiltAt);
+  // 3.4: 스매시 전용 라벨용 별칭 — 같은 '턴(로딩)' 프레임 측정값(스매시에는 트로피 자세가 없다)
+  out.smKneeLoad = out.kneeTrophy;
+  out.smTrunkLoad = out.trunkTrophy;
+  out.shoulderElev = avgAround(frames, imp, f => shoulderElevAt(f, S));
+  out.wristHeight = avgAround(frames, imp, f => wristHeightAt(f, S));
+  out.sepLoad = avgAround(frames, load, sepAt);
+
+  // 어깨 회전: ready 구간 어깨선 방향 대비 load 구간 어깨선 방향의 회전각
+  function yawWindow(center) {
+    let sx = 0, sz = 0, c = 0;
+    for (let d = -1; d <= 1; d++) {
+      const f = frames[center + d]; if (!f) continue;
+      const a = PAny(f, IDX.lsh), b = PAny(f, IDX.rsh);
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz);
+      if (l < 1e-6) continue;
+      sx += dx / l; sz += dz / l; c++;
+    }
+    return c ? Math.atan2(sz, sx) * 180 / Math.PI : NaN;
+  }
+  const yReady = yawWindow(ready), yLoad = yawWindow(load);
+  out.shoulderTurn = (isFinite(yReady) && isFinite(yLoad)) ? yawDiff(yReady, yLoad) : NaN;
+
+  // 체중 이동: MediaPipe world 좌표는 골반 중심이 원점이라 골반은 항상 0이다.
+  // 따라서 발(양 발목 중점)이 골반 기준으로 얼마나 뒤로 밀렸는지를 재서, 그 반대(=골반이 앞으로 이동한 양)를
+  // '발끝이 향한 앞쪽'에 투영한다. 단위: 몸통길이.
+  function ankMid(f) {
+    const a = PAny(f, IDX.lan), b = PAny(f, IDX.ran);
+    return a && b ? mid(a, b) : null;
+  }
+  const ankL = ankMid(frames[load] || {}), ankI = ankMid(frames[imp] || {});
+  const fwd = forwardVecAt(frames[imp] || {}, S);
+  const tl = torsoLen(frames[imp] || {});
+  if (ankL && ankI && fwd && tl > 0) {
+    const dx = -(ankI.x - ankL.x), dz = -(ankI.z - ankL.z);
+    out.weightShift = (dx * fwd.x + dz * fwd.z) / tl;
+  } else out.weightShift = NaN;
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 단일 판정 함수
+// ---------------------------------------------------------------------------
+export const EDGE_TOL = 0.15;
+
+export function judge(value, spec) {
+  if (!isFiniteNum(value)) return { status: "na", flag: false, severity: 0, over: 0, dir: 0, half: (spec.hi - spec.lo) / 2 };
+  const half = Math.max(1e-6, (spec.hi - spec.lo) / 2);
+  let over = 0, dir = 0;
+  if (value < spec.lo) { over = spec.lo - value; dir = 0; }
+  else if (value > spec.hi) { over = value - spec.hi; dir = 1; }
+  // 경계 허용치: 범위 밖이라도 범위 폭의 절반 대비 15% 안쪽(sev<=0.15)이면 '경계'로만 표시하고
+  // 원포인트 레슨·점수 감점·벗어남 목록에서는 제외한다. 판정 임계값은 이 함수 한 곳에만 있다.
+  const sev = over / half;
+  const flag = sev > EDGE_TOL;
+  const status = over <= 0 ? "ok" : (flag ? (dir === 0 ? "low" : "high") : "edge");
+  return { status: status, flag: flag, severity: sev, over: over, dir: dir, half: half };
+}
+
+export function evaluate(stroke, values) {
+  const st = STANDARD[stroke] || STANDARD.forehand;
+  const rows = st.specs.map(sp => {
+    const info = METRIC_INFO[sp.k] || { label: sp.k, unit: "", dec: 1 };
+    const band = bandOf(sp);
+    const j = judge(values[sp.k], band);
+    return {
+      k: sp.k, label: info.label, short: info.short || info.label, unit: info.unit, dec: info.dec,
+      value: values[sp.k], lo: band.lo, hi: band.hi, mid: (band.lo + band.hi) / 2, src: sp.src,
+      bandFrom: band.from, mean: band.mean, sd: band.sd,
+      status: j.status, flag: j.flag, severity: j.severity, over: j.over, dir: j.dir, half: j.half
+    };
+  });
+  const flagged = rows.filter(r => r.flag).slice().sort((a, b) => b.severity - a.severity);
+  const top = flagged.length ? flagged[0] : null;
+  let penalty = 0;
+  for (const r of flagged) penalty += Math.min(20, r.severity * 45);
+  const score = Math.max(40, Math.round(100 - penalty));
+  const grade = score >= 90 ? "아주 좋아요" : score >= 75 ? "좋아요" : score >= 60 ? "보완 필요" : "기준과 차이 큼";
+  return { rows: rows, top: top, flagged: flagged, score: score, grade: grade, badge: STD_BADGE, strokeLabel: st.label };
+}
+
+export function fmtVal(v, dec) {
+  if (!isFiniteNum(v)) return "–";
+  const s = Number(v).toFixed(dec);
+  return s === "-0" || s === "-0.0" || s === "-0.00" ? s.slice(1) : s;
+}
+export function fmtRange(r) {
+  return fmtVal(r.lo, r.dec) + "~" + fmtVal(r.hi, r.dec) + (r.unit === "°" ? "°" : " 몸통길이");
+}
+export function fmtValue(r) {
+  return fmtVal(r.value, r.dec) + (r.unit === "°" ? "°" : " 몸통길이");
+}
+
+// ---------------------------------------------------------------------------
+// 원포인트 레슨 · 연습 드릴 문구 (모두 evaluate()의 row 하나를 받아 만든다)
+// ---------------------------------------------------------------------------
+const WHY = {
+  elbowImpact: {
+    low: r => ["임팩트에서 팔꿈치가 덜 펴지면 라켓 헤드가 공보다 늦게 따라와 타점이 몸 가까이로 밀리고, 공에 힘이 제대로 전달되지 않습니다. 기준은 " + fmtRange(r) + "입니다.",
+      "팔을 억지로 펴려 하기보다 몸통 회전으로 라켓을 앞으로 보내며, 임팩트 순간 팔꿈치가 자연스럽게 펴지도록 하세요."],
+    high: r => ["임팩트 때 팔이 뻣뻣하게 끝까지 펴지면 어깨 회전 에너지를 팔로만 전달하려다 손목과 팔꿈치에 부담이 갑니다. 기준은 " + fmtRange(r) + "입니다.",
+      "팔꿈치에 약간의 여유를 남기고, 손목은 힘을 뺀 채 몸통 회전으로 라켓을 밀어내세요."]
+  },
+  kneeImpact: {
+    low: r => ["무릎을 거의 펴고 치면 하체 반동 대신 팔 힘에 의존하게 되어 공이 약하고 어깨·팔꿈치 부담이 커집니다. 기준은 " + fmtRange(r) + "입니다.",
+      "임팩트 순간까지 무릎을 살짝 굽힌 채로 두고, 임팩트를 향해 앞으로 밀어내며 펴세요."],
+    high: r => ["무릎이 너무 굽어 있으면 골반이 낮아져 타점이 내려가고 상체가 위로 솟는 동작이 커집니다. 기준은 " + fmtRange(r) + "입니다.",
+      "임팩트를 향해 다리를 펴 올라가며 공을 위에서 누르듯 치세요."]
+  },
+  kneeTrophy: {
+    low: r => ["트로피 자세에서 무릎 굽힘이 작으면 다리 반동(레그 드라이브)을 쓰기 어려워 서브 속도가 떨어집니다. 기준은 " + fmtRange(r) + "입니다.",
+      " 토스와 함께 무릎을 더 깊게 굽혔다가, 임팩트를 향해 다리를 펴 올리세요."],
+    high: r => ["무릎을 너무 깊게 굽히면 균형이 무너지고 상체가 늦게 올라와 임팩트가 밀립니다. 기준은 " + fmtRange(r) + "입니다.",
+      "굽힘을 조금 줄이고, 굽힌 다음 곧바로 펴 올리는 리듬에 집중하세요."]
+  },
+  sepLoad: {
+    low: r => ["백스윙에서 어깨와 골반의 회전차가 작으면 몸통의 스프링 에너지를 쓰지 못하고 팔 스윙만으로 공을 칩니다. 기준은 " + fmtRange(r) + "입니다.",
+      "골반 회전을 조금 늦추고 어깨를 한 번 더 감아 회전차를 만드세요."],
+    high: r => ["어깨와 골반이 너무 크게 어긋나면 허리 부담이 커지고 임팩트 때 몸통이 늦게 풀릴 수 있습니다. 기준은 " + fmtRange(r) + "입니다.",
+      "골반을 먼저 살짝 돌려 회전차를 줄이고, 임팩트로 갈 때 골반이 먼저 풀리게 하세요."]
+  },
+  shoulderTurn: {
+    low: r => ["백스윙에서 어깨 회전이 작으면 라켓을 옆으로만 빼게 되어 가속 거리가 짧아집니다. 기준은 " + fmtRange(r) + "입니다.",
+      "유닛턴으로 어깨를 옆면까지 돌려 라켓이 몸 뒤쪽까지 가게 하세요."],
+    high: r => ["어깨를 과하게 돌리면 시선이 공에서 떨어지고 임팩트가 늦어집니다. 기준은 " + fmtRange(r) + "입니다.",
+      "턱이 앞어깨 위에 오는 정도로 회전을 줄이고 공을 계속 보세요."]
+  },
+  // 3.4: 스매시 전용 레슨 문구(트로피·서브 표현 없이)
+  smKneeLoad: {
+    low: r => ["스매시 턴(로딩) 때 무릎 굽힘이 작으면 다리 반동을 못 써서 머리 위로 칠 때 팔 힘에만 의존하게 됩니다. 기준은 " + fmtRange(r) + "입니다.",
+      "라켓을 등 뒤로 넘기는 턴과 함께 무릎을 더 굽혔다가, 임팩트를 향해 다리를 펴 올리세요."],
+    high: r => ["턴에서 무릎을 너무 깊게 굽히면 균형이 무너지고 상체가 늦게 올라와 임팩트가 밀립니다. 기준은 " + fmtRange(r) + "입니다.",
+      "굽힘을 조금 줄이고, 굽힌 다음 곧바로 펴 올리는 리듬에 집중하세요."]
+  },
+  smTrunkLoad: {
+    low: r => ["스매시 턴(로딩) 때 몸통이 너무 곧게 서면 공을 위로 칠 준비(뒤로 젖히는 아치)가 작아져 타점이 내려갑니다. 기준은 " + fmtRange(r) + "입니다.",
+      "라켓을 뒤로 넘기며 가슴을 살짝 열고 몸통을 뒤·옆으로 기울여 공 위로 올라가는 자세를 만드세요."],
+    high: r => ["턴에서 몸통이 너무 많이 젖혀지면 중심이 무너지고 임팩트 때 몸이 앞으로 쏠립니다. 기준은 " + fmtRange(r) + "입니다.",
+      "복부에 힘을 주고 기울기를 조금 줄여 균형을 잡으세요."]
+  },
+  trunkTilt: {
+    low: r => ["임팩트 때 몸통이 너무 곧게 서면 무게중심이 뒤에 남아 공이 뜨고 힘이 실리지 않습니다. 기준은 " + fmtRange(r) + "입니다.",
+      "복부를 살짝 숙여 몸통을 공 위로 덮으며 치세요."],
+    high: r => ["몸통이 너무 앞으로 기울면 균형이 무너지고 타점이 낮아집니다. 기준은 " + fmtRange(r) + "입니다.",
+      "상체를 세우고 골반에서 앞으로 이동하며 치세요."]
+  },
+  wristHeight: {
+    low: r => ["타점이 낮으면 공을 위로 띄우거나 네트에 걸리기 쉽고 파워도 줄어듭니다. 기준은 " + fmtRange(r) + "입니다.",
+      "앞발을 공 쪽으로 밀고, 손목을 기준 높이까지 올린 지점에서 임팩트하세요."],
+    high: r => ["타점이 지나치게 높거나 몸에서 멀면 컨트롤이 흔들립니다. 기준은 " + fmtRange(r) + "입니다.",
+      "팔이 편안하게 닿는 높이로 타점을 조금 낮춰 보세요."]
+  },
+  weightShift: {
+    low: r => ["체중이 뒷발에 남으면 공에 체중이 실리지 않고 어깨만으로 휘두르게 됩니다. 기준은 " + fmtRange(r) + "입니다.",
+      "로딩 뒤 앞발로 몸을 옮겨 싣는 스텝을 먼저 익히세요."],
+    high: r => ["앞으로 너무 쏠리면 임팩트 뒤 균형이 무너지고 팔로스루가 흔들립니다. 기준은 " + fmtRange(r) + "입니다.",
+      "스텝 폭을 줄이고 몸을 옮기는 시점을 한 템포 늦추세요."]
+  }
+};
+
+// 드릴: 목표 수치는 evaluate()의 row에서 채운다.
+const DRILLS = {
+  elbowImpact: {
+    low: [
+      { name: "벽 앞 절반 스윙 3세트 × 10회", how: "벽에서 팔 길이만큼 떨어져 서서, 임팩트 지점에서 팔꿈치가 펴지는 느낌을 확인하며 천천히 휘두릅니다.", target: r => "임팩트 팔꿈치 " + fmtRange(r), check: "10회 중 3회를 10초 이내로 찍어 다시 분석했을 때 기준 범위에 들어오는지 확인." },
+      { name: "손바닥 밀기 3세트 × 10회", how: "벽을 두 손바닥으로 밀며 팔을 끝까지 펴는 동작을 2초간 유지해 임팩트 시 팔 신전 감각을 익힙니다.", target: r => "팔꿈치 " + fmtRange(r), check: "벽 밀기 마지막 자세의 팔꿈치 각도를 거울이나 영상으로 확인." }
+    ],
+    high: [
+      { name: "부드러운 그림자 스윙 3세트 × 10회", how: "힘을 뺀 채 팔꿈치를 살짝 굽힌 상태로 라켓을 몸통 회전으로 밀어냅니다.", target: r => "임팩트 팔꿈치 " + fmtRange(r), check: "스윙 후 팔꿈치·어깨에 힘이 남지 않으면 좋은 신호." },
+      { name: "'팔은 끌려온다' 드릴 3세트 × 8회", how: "어깨 회전으로 시작해 라켓이 뒤에서 따라 나오게 하며, 임팩트 직후 팔꿈치가 살짝 굽은 채 팔로스루되게 합니다.", target: r => "임팩트 팔꿈치 " + fmtRange(r), check: "영상으로 다시 분석해 범위 안에 드는지 확인." }
+    ]
+  },
+  kneeImpact: {
+    low: [
+      { name: "의자 터치 드릴 3세트 × 10회", how: "무릎을 굽혀 엉덩이를 의자에 살짝 닿게 했다가 일어서며, 임팩트 순간에도 무릎이 펴지지 않게 유지합니다.", target: r => "타점 무릎 굴곡 " + fmtRange(r), check: "정면 거울로 임팩트 때 무릎이 굽어 있는지 확인." },
+      { name: "스쿼트-스윙 연계 3세트 × 10회", how: "스쿼트에서 올라오는 힘으로 스윙을 시작해, 다리가 먼저 펴지고 팔이 따라오게 합니다.", target: r => "타점 무릎 굴곡 " + fmtRange(r), check: "영상 분석에서 타점 무릎 굴곡이 기준 범위에 드는지 확인." }
+    ],
+    high: [
+      { name: "스플릿 스텝 스윙 3세트 × 10회", how: "가볍게 스플릿 스텝을 밟고 착지와 동시에 스윙을 시작해, 임팩트 때 다리를 펴 올리며 칩니다.", target: r => "타점 무릎 굴곡 " + fmtRange(r), check: "임팩트 프레임에서 골반이 로딩보다 높아졌는지 확인." },
+      { name: "타점 앞 벽 터치 3세트 × 10회", how: "공을 치는 손을 목표 지점까지 뻗어 점점 높은 곳에서 임팩트하도록 합니다.", target: r => "타점 무릎 굴곡 " + fmtRange(r), check: "10회 중 3회 촬영해 다시 분석." }
+    ]
+  },
+  kneeTrophy: {
+    low: [
+      { name: "토스-스쿼트 드릴 3세트 × 10회", how: "손바닥이 아니라 손가락 위에 공을 얹고, 손목을 튕기지 말고 어깨에서 팔 전체를 들어 올리며 토스합니다. 토스와 동시에 무릎을 깊게 굽혔다가 공을 향해 펴 올리며 스윙합니다.", target: r => "트로피 무릎 굴곡 " + fmtRange(r), check: "트로피 자세에서 무릎이 충분히 굽었는지 영상으로 확인. 또 앞발 앞에 마커를 두고 스윙 없이 토스 10개 — 정점에서 공이 머리 오른쪽·앞쪽에 있는지 보고, 어긋나면 잡고 다시. 뒤에서 찍어 정점의 좌우 위치를 비교." },
+      { name: "벤치 터치 로딩 3세트 × 8회", how: "엉덩이가 벤치에 가볍게 닿을 만큼 앉았다가 점프하듯 펴 올리며 서브 동작을 만듭니다.", target: r => "트로피 무릎 굴곡 " + fmtRange(r), check: "무릎 굽힘 뒤 상체가 바로 올라오는지 확인." }
+    ],
+    high: [
+      { name: "리듬 서브 3세트 × 8회", how: "굽힘을 조금 줄이고 '굽히고-바로 펴기'를 한 리듬으로 연결합니다.", target: r => "트로피 무릎 굴곡 " + fmtRange(r), check: "트로피에서 멈추는 느낌이 줄었는지 확인." },
+      { name: "미니 스쿼트 토스 3세트 × 10회", how: "가벼운 미니 스쿼트로 토스와 동시에 반동을 만들고 곧바로 임팩트로 올라갑니다.", target: r => "트로피 무릎 굴곡 " + fmtRange(r), check: "영상 분석에서 트로피 무릎 굴곡이 범위 안인지 확인." }
+    ]
+  },
+  sepLoad: {
+    low: [
+      { name: "유닛턴 벽 터치 3세트 × 10회", how: "백스윙에서 어깨를 돌려 라켓 손이 벽을 가볍게 터치한 뒤, 골반은 덜 돌린 상태에서 스윙합니다.", target: r => "어깨-골반 회전차 " + fmtRange(r), check: "백스윙 톱에서 어깨선과 골반선의 방향 차를 영상으로 확인." },
+      { name: "골반 고정 어깨 회전 3세트 × 10회", how: "무릎 사이에 공을 끼우고 골반을 고정한 채 어깨만 돌렸다가 스윙합니다.", target: r => "어깨-골반 회전차 " + fmtRange(r), check: "10회 중 3회를 촬영해 다시 분석." }
+    ],
+    high: [
+      { name: "골반 먼저 돌리기 3세트 × 10회", how: "백스윙에서 골반을 먼저 살짝 돌려 회전차를 줄이고, 임팩트 때 골반이 앞서 풀리게 합니다.", target: r => "어깨-골반 회전차 " + fmtRange(r), check: "허리 통증이 없고 임팩트가 앞에서 맞는지 확인." },
+      { name: "짧은 백스윙 3세트 × 10회", how: "어깨 회전량을 줄이고 라켓을 몸 옆에 가깝게 둔 채 스윙합니다.", target: r => "어깨-골반 회전차 " + fmtRange(r), check: "영상 분석에서 회전차가 기준 범위 안인지 확인." }
+    ]
+  },
+  shoulderTurn: {
+    low: [
+      { name: "유닛턴 그림자 3세트 × 10회", how: "어깨를 옆면까지 돌리고 라켓 손이 몸 뒤쪽에 오게 한 뒤, 정지 없이 스윙합니다.", target: r => "어깨 회전 " + fmtRange(r), check: "백스윙 톱 프레임에서 어깨선이 옆을 향하는지 확인." },
+      { name: "라켓 등 뒤 터치 3세트 × 10회", how: "백스윙에서 라켓 헤드가 등 뒤쪽까지 가도록 어깨를 돌립니다.", target: r => "어깨 회전 " + fmtRange(r), check: "영상으로 다시 분석." }
+    ],
+    high: [
+      { name: "턱-어깨 정렬 스윙 3세트 × 10회", how: "백스윙 때 턱이 앞어깨 위에 오는 지점에서 멈추고 앞을 보며 스윙합니다.", target: r => "어깨 회전 " + fmtRange(r), check: "백스윙에서 시선이 볼에 남아 있는지 확인." },
+      { name: "짧은 테이크백 3세트 × 10회", how: "라켓을 옆으로만 빼고 공을 일찍 잡는 연습을 합니다.", target: r => "어깨 회전 " + fmtRange(r), check: "영상 분석에서 어깨 회전이 범위 안인지 확인." }
+    ]
+  },
+  // 3.4: 스매시 전용 드릴
+  smKneeLoad: {
+    low: [
+      { name: "턴-스쿼트 스매시 3세트 × 10회", how: "라켓을 등 뒤로 넘기며 무릎을 깊게 굽혔다가, 공을 향해 다리를 펴 올리며 머리 위에서 내려찍습니다.", target: r => "스매시 턴 무릎 굴곡 " + fmtRange(r), check: "턴 자세에서 무릎이 충분히 굽었는지 영상으로 확인." },
+      { name: "벤치 터치 로딩 3세트 × 8회", how: "엉덩이가 벤치에 가볍게 닿을 만큼 앉았다가 일어서며 스매시 턴 동작을 만듭니다.", target: r => "스매시 턴 무릎 굴곡 " + fmtRange(r), check: "무릎 굽힘 뒤 상체가 바로 올라오는지 확인." }
+    ],
+    high: [
+      { name: "리듬 스매시 3세트 × 8회", how: "굽힘을 조금 줄이고 '굽히고-바로 펴기'를 한 리듬으로 연결합니다.", target: r => "스매시 턴 무릎 굴곡 " + fmtRange(r), check: "턴에서 멈추는 느낌이 줄었는지 확인." },
+      { name: "미니 스쿼트 턴 3세트 × 10회", how: "가벼운 미니 스쿼트로 턴과 동시에 반동을 만들고 곧바로 임팩트로 올라갑니다.", target: r => "스매시 턴 무릎 굴곡 " + fmtRange(r), check: "영상 분석에서 턴 무릎 굴곡이 범위 안인지 확인." }
+    ]
+  },
+  smTrunkLoad: {
+    low: [
+      { name: "오버헤드 아치 턴 3세트 × 10회", how: "라켓을 등 뒤로 넘기며 가슴을 열고 몸통을 뒤로 젖혀 공을 올려다보는 자세를 2초 유지합니다.", target: r => "스매시 턴 몸통 기울기 " + fmtRange(r), check: "영상에서 턴 자세의 몸통 기울기를 확인." },
+      { name: "벽 등 기대기 턴 3세트 × 10회", how: "벽을 등지고 서서 턴 때 어깨·등이 벽 쪽으로 기울도록 몸통을 만들어 봅니다.", target: r => "스매시 턴 몸통 기울기 " + fmtRange(r), check: "10회 중 3회를 촬영해 다시 분석." }
+    ],
+    high: [
+      { name: "복부 긴장 턴 3세트 × 10회", how: "복부에 힘을 주고 몸통 기울기를 조금 줄여 턴에서 균형을 잡습니다.", target: r => "스매시 턴 몸통 기울기 " + fmtRange(r), check: "턴 뒤 흔들리지 않으면 좋은 신호." },
+      { name: "밸런스 스매시 3세트 × 10회", how: "임팩트 뒤 한 발로 2초 버티며 균형을 잡는 연습으로 기울기를 다스립니다.", target: r => "스매시 턴 몸통 기울기 " + fmtRange(r), check: "영상으로 다시 분석." }
+    ]
+  },
+  trunkTilt: {
+    low: [
+      { name: "공 위로 덮기 3세트 × 10회", how: "임팩트 때 복부에 힘을 주고 몸통을 살짝 숙여 공 위로 덮으세요.", target: r => "타점 몸통 기울기 " + fmtRange(r), check: "측면 영상에서 상체가 살짝 앞으로 기울었는지 확인." },
+      { name: "앞으로 이동하며 스윙 3세트 × 10회", how: "앞발로 이동하는 느낌과 함께 상체를 살짝 숙이며 칩니다.", target: r => "타점 몸통 기울기 " + fmtRange(r), check: "영상으로 다시 분석." }
+    ],
+    high: [
+      { name: "상체 세우기 3세트 × 10회", how: "임팩트 때 가슴을 들어 상체를 세우고 골반 이동으로 힘을 전달합니다.", target: r => "타점 몸통 기울기 " + fmtRange(r), check: "측면 영상에서 귀가 골반 위에 있는지 확인." },
+      { name: "밸런스 스윙 3세트 × 10회", how: "임팩트 뒤 한 발로 2초 버티는 연습으로 균형을 잡습니다.", target: r => "타점 몸통 기울기 " + fmtRange(r), check: "팔로스루 후 흔들리지 않으면 좋은 신호." }
+    ]
+  },
+  wristHeight: {
+    low: [
+      { name: "목표 지점 터치 3세트 × 10회", how: "머리 위나 가슴 높이에 표적을 두고, 임팩트 때 손목이 그 지점을 지나도록 스윙합니다.", target: r => "타점 손목 높이 " + fmtRange(r), check: "임팩트 프레임에서 손목 높이를 영상으로 확인." },
+      { name: "앞발 밀기 스윙 3세트 × 10회", how: "앞발을 공 쪽으로 밀며 몸을 이동시켜 타점을 앞·위로 가져갑니다.", target: r => "타점 손목 높이 " + fmtRange(r), check: "영상 분석에서 기준 범위에 드는지 확인." }
+    ],
+    high: [
+      { name: "편안한 높이 찾기 3세트 × 10회", how: "팔이 편하게 닿는 높이에서 임팩트하도록 타점을 조금 낮춰 봅니다.", target: r => "타점 손목 높이 " + fmtRange(r), check: "어깨가 으쓱하지 않고 공이 컨트롤되는지 확인." },
+      { name: "타점 거리 조절 3세트 × 10회", how: "몸에서 공을 조금 가까이 두고 치며 타점을 안정시킵니다.", target: r => "타점 손목 높이 " + fmtRange(r), check: "영상으로 다시 분석." }
+    ]
+  },
+  weightShift: {
+    low: [
+      { name: "앞발 스텝 스윙 3세트 × 10회", how: "로딩 뒤 앞발로 한 걸음 옮기며 체중을 실어 치는 연습을 합니다.", target: r => "체중 이동 " + fmtRange(r), check: "임팩트 뒤 앞발에 무게가 실리는지 느껴 보세요." },
+      { name: "공 던지기 드릴 3세트 × 10회", how: "스윙과 같은 스텝으로 공을 앞으로 던지며 몸이 앞으로 이동하는 감각을 익힙니다.", target: r => "체중 이동 " + fmtRange(r), check: "던진 뒤 뒷발이 끌려오는지 확인." }
+    ],
+    high: [
+      { name: "제자리 밸런스 스윙 3세트 × 10회", how: "스텝 폭을 좁히고 몸이 앞으로 쏠리지 않게 임팩트 후 2초 버팁니다.", target: r => "체중 이동 " + fmtRange(r), check: "팔로스루 후 균형이 유지되는지 확인." },
+      { name: "리듬 세기 3세트 × 10회", how: "'로딩(하나)-이동(둘)-임팩트(셋)'을 세며 이동 시점을 늦춥니다.", target: r => "체중 이동 " + fmtRange(r), check: "영상 분석에서 기준 범위 안인지 확인." }
+    ]
+  }
+};
+
+// 엘리트 경향 코멘트 — 판정·점수에는 쓰지 않고 레슨 설명에 한 줄만 덧붙인다.
+// 근거: Gao, Hu, Liu, Chen, Wan 2026 (Front Sports Act Living, 경기 중 WTA 상위권 n=7 vs 하위권 n=10)
+export const ELITE_NOTE = {
+  elbowImpact: "상위권은 라켓 최저점에서 팔꿈치를 더 접습니다(51.6° vs 67.1°, Gao 2026). 임팩트에서 팔을 뻗는 것과는 다른 구간이라 함께 보세요.",
+  kneeTrophy: "상위권은 최대 무릎 굽힘 때도 팔꿈치를 덜 펴 둡니다(69.4° vs 97.1°, Gao 2026).",
+  shoulderElev: "임팩트 어깨 거상은 선수 평균 110.7±16.9°입니다(Jacquier-Bret & Gorce 2024).",
+  trunkTrophy: "트로피 자세 몸통 기울기는 선수 평균 25.0±7.1°입니다(Jacquier-Bret & Gorce 2024)."
+};
+
+// 1.5: 서브 2단계(토스) 코칭 큐 한 줄 — 레슨 본문(why 문단)에만 덧붙인다. 판정·점수·밴드와 무관.
+export const SERVE_TOSS_CUE = "서브 2단계(토스)에서는 양팔을 함께 떨어뜨리기 — 어깨 힘을 뺀 채 두 팔이 같이 내려가야 토스와 백스윙이 한 리듬으로 이어집니다.";
+
+export function lessonFor(row, stroke) {
+  const addCue = (why) => {
+    if (stroke === "serve") why.push(SERVE_TOSS_CUE);
+    return why;
+  };
+  if (!row) {
+    return {
+      title: "원포인트 레슨",
+      headline: "기준 범위에서 크게 벗어난 지표가 없습니다",
+      valueLine: "",
+      why: addCue(["일곱 지표가 모두 교재 기준 범위 안에 있습니다. 지금 자세를 반복해 일관성을 높이세요.", "범위 경계에 가까운 지표는 아래 상세 표에서 확인할 수 있습니다."]),
+      drills: [{ name: "일관성 반복 3세트 × 10회", how: "같은 리듬으로 10회 스윙하고 3회를 촬영해 다시 분석해 보세요.", target: "모든 지표 기준 범위 유지", check: "다음 분석 점수가 비슷하거나 높은지 확인." }]
+    };
+  }
+  const w = (WHY[row.k] || {})[row.flag ? row.status : row.dir === 0 ? "low" : "high"];
+  const why = (w ? w(row) : ["기준 범위(" + fmtRange(row) + ")에서 벗어났습니다."]).slice();
+  if (ELITE_NOTE[row.k]) why.push(ELITE_NOTE[row.k]);
+  addCue(why);
+  const catalog = DRILLS[row.k] || {};
+  const list = (catalog[row.dir === 0 ? "low" : "high"] || []).map(d => ({
+    name: d.name, how: d.how,
+    target: typeof d.target === "function" ? d.target(row) : d.target,
+    check: d.check
+  }));
+  return {
+    title: "원포인트 레슨",
+    headline: row.label + (row.status === "low" ? " — 기준보다 작아요" : " — 기준보다 커요"),
+    valueLine: "나 " + fmtValue(row) + " · 표준 범위 " + fmtRange(row) + " (표준값 " + fmtVal(row.mid, row.dec) + (row.unit === "°" ? "°" : "") + ")",
+    why: why,
+    drills: list
+  };
+}

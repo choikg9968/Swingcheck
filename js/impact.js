@@ -1,0 +1,173 @@
+// 임팩트(공을 맞히는 순간) 검출 — 다중 신호 가중합.
+//
+// 1.1까지는 손목 2D 속도 단일 피크 하나만 봤다. 그래서
+//  - 한 클립에 스윙이 둘이면 큰 쪽 하나만 남고, 어느 것을 분석했는지 알 수 없었고,
+//  - 서브처럼 손목이 가장 높은 지점이 타점인 동작에서는 '속도 피크'와 타점이 어긋났다.
+// 여기서는 네 신호를 몸통길이·최댓값으로 정규화해 가중합하고, 그 점수의 지역 최고점을 모두 후보로 낸다.
+//   ① 손목 2D 속도(몸통길이/초)   ② 팔꿈치 각속도(°/초)
+//   ③ 팔 신전(어깨–손목 거리/몸통길이) ④ 손목 최고점 근접도(서브는 '최고점 직전'에 가중)
+// 판정·점수 로직은 건드리지 않는다(검출 계층).
+import { IDX } from "./geom.js";
+import { STROKE_BASE } from "./standard.js";
+
+export const HAND_IDX = {
+  R: { sh: 12, el: 14, wr: 16 },
+  L: { sh: 11, el: 13, wr: 15 }
+};
+
+// 종목별 가중치. 서브는 손목 최고점(④) 비중을 크게 두고, ①은 낮춘다.
+export const WEIGHTS = {
+  serve: { speed: 0.34, elbow: 0.16, ext: 0.16, high: 0.34 },
+  smash: { speed: 0.34, elbow: 0.16, ext: 0.16, high: 0.34 },   // 3.4: 스매시 전용 스펙 분리(STROKE_BASE.sm='smash') 대비 — 서브와 같은 오버헤드 가중치
+  forehand: { speed: 0.50, elbow: 0.24, ext: 0.16, high: 0.10 },
+  backhand: { speed: 0.50, elbow: 0.24, ext: 0.16, high: 0.10 },
+  volley: { speed: 0.46, elbow: 0.26, ext: 0.20, high: 0.08 }
+};
+
+// 후보 분리 기준: 스윙 두 개가 이보다 가까우면 한 스윙의 내부 피크로 본다.
+export const MIN_SEP_S = 1.2;
+export const PEAK_FRAC = 0.45;
+
+function p2d(lm, i, W, H) {
+  const p = lm[i];
+  if (!p) return null;
+  return { x: p.x * W, y: p.y * H, v: p.visibility === undefined ? 1 : p.visibility };
+}
+function angle2(a, b, c) {
+  const v1 = { x: a.x - b.x, y: a.y - b.y }, v2 = { x: c.x - b.x, y: c.y - b.y };
+  const n = Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y);
+  if (n === 0) return NaN;
+  return Math.acos(Math.max(-1, Math.min(1, (v1.x * v2.x + v1.y * v2.y) / n))) * 180 / Math.PI;
+}
+function mid2(a, b) { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+
+// 프레임별 특징. rows[i] = null(자세 없음) 또는 {t, wx, wy, wv, tl, speed, elbow, elv, ext}
+export function features(frames, hand, W, H) {
+  const ix = HAND_IDX[hand] || HAND_IDX.R;
+  const rows = new Array(frames.length).fill(null);
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f || !f.lm) continue;
+    const wr = p2d(f.lm, ix.wr, W, H), el = p2d(f.lm, ix.el, W, H), sh = p2d(f.lm, ix.sh, W, H);
+    const lsh = p2d(f.lm, IDX.lsh, W, H), rsh = p2d(f.lm, IDX.rsh, W, H);
+    const lhip = p2d(f.lm, IDX.lhip, W, H), rhip = p2d(f.lm, IDX.rhip, W, H);
+    if (!wr || !el || !sh || !lsh || !rsh || !lhip || !rhip) continue;
+    const tl = Math.hypot(mid2(lsh, rsh).x - mid2(lhip, rhip).x, mid2(lsh, rsh).y - mid2(lhip, rhip).y);
+    if (!(tl > 0)) continue;
+    rows[i] = {
+      t: f.t, wx: wr.x, wy: wr.y, wv: wr.v, tl: tl,
+      elbow: angle2(sh, el, wr),
+      ext: Math.hypot(sh.x - wr.x, sh.y - wr.y) / tl,
+      speed: 0, elv: 0
+    };
+  }
+  const ok = [];
+  for (let i = 0; i < rows.length; i++) if (rows[i]) ok.push(i);
+  // 손목 속도: 중심차분 + 3점 평균(1.1과 같은 정의)
+  const sp = new Array(rows.length).fill(0);
+  for (let k = 1; k < ok.length - 1; k++) {
+    const a = rows[ok[k - 1]], b = rows[ok[k + 1]], c = rows[ok[k]];
+    const dt = b.t - a.t;
+    if (!(dt > 0)) continue;
+    sp[ok[k]] = Math.hypot(b.wx - a.wx, b.wy - a.wy) / dt / c.tl;
+  }
+  for (let k = 0; k < ok.length; k++) {
+    const i = ok[k];
+    let s = 0, n = 0;
+    for (const j of [i - 1, i, i + 1]) if (j >= 0 && j < rows.length && rows[j]) { s += sp[j]; n++; }
+    rows[i].speed = n ? s / n : 0;
+  }
+  // 팔꿈치 각속도(°/초): 중심차분
+  for (let k = 1; k < ok.length - 1; k++) {
+    const a = rows[ok[k - 1]], b = rows[ok[k + 1]], c = rows[ok[k]];
+    const dt = b.t - a.t;
+    if (!(dt > 0) || !isFinite(a.elbow) || !isFinite(b.elbow)) continue;
+    c.elv = Math.abs(b.elbow - a.elbow) / dt;
+  }
+  const fps = ok.length > 1 ? 1 / Math.max(1e-6, (rows[ok[ok.length - 1]].t - rows[ok[0]].t) / (ok.length - 1)) : 15;
+  return { rows: rows, ok: ok, fps: fps };
+}
+
+function maxOf(rows, ok, fn) {
+  let m = 0;
+  for (const i of ok) { const v = fn(rows[i]); if (isFinite(v) && v > m) m = v; }
+  return m;
+}
+function minOf(rows, ok, fn) {
+  let m = Infinity;
+  for (const i of ok) { const v = fn(rows[i]); if (isFinite(v) && v < m) m = v; }
+  return isFinite(m) ? m : 0;
+}
+
+// 정규화된 신호와 가중합 점수. 반환 {score:{i:s}, parts:{i:{speed,elbow,ext,high}}, max}
+export function scoreSeries(feat, stroke) {
+  const rows = feat.rows, ok = feat.ok;
+  const w = WEIGHTS[stroke] || WEIGHTS[STROKE_BASE[stroke]] || WEIGHTS.forehand;
+  const spMax = Math.max(1e-6, maxOf(rows, ok, r => r.speed));
+  const elvMax = Math.max(1e-6, maxOf(rows, ok, r => r.elv));
+  const extMax = maxOf(rows, ok, r => r.ext), extMin = minOf(rows, ok, r => r.ext);
+  const extSpan = Math.max(1e-6, extMax - extMin);
+  const yMin = minOf(rows, ok, r => r.wy);          // 가장 높은(작은 y) 손목
+  const yMax = maxOf(rows, ok, r => r.wy);          // 가장 낮은(큰 y) 손목
+  const ySpan = Math.max(1e-6, yMax - yMin);
+  const parts = {}, score = {};
+  for (let k = 0; k < ok.length; k++) {
+    const i = ok[k], r = rows[i];
+    const prev = k > 0 ? rows[ok[k - 1]] : null;
+    const rel = (r.wy - yMin) / ySpan;             // 0 = 손목이 가장 높은 프레임
+    const rising = prev && r.wy < prev.wy;          // 위로 올라가는 중(서브 '최고점 직전')
+    const high = (1 - Math.min(1, Math.max(0, rel))) * (rising ? 1 : 0.72);
+    parts[i] = {
+      speed: r.speed / spMax,
+      elbow: r.elv / elvMax,
+      ext: Math.max(0, Math.min(1, (r.ext - extMin) / extSpan)),
+      high: high
+    };
+    score[i] = w.speed * parts[i].speed + w.elbow * parts[i].elbow + w.ext * parts[i].ext + w.high * parts[i].high;
+  }
+  // 3점 평균으로 점수 곡선을 다듬는다(피크 하나가 두 칸으로 갈라지는 것 방지)
+  const sm = {};
+  for (let k = 0; k < ok.length; k++) {
+    const i = ok[k];
+    let s = score[i], n = 1;
+    for (const j of [ok[k - 1], ok[k + 1]]) if (j !== undefined) { s += 0.5 * score[j]; n += 0.5; }
+    sm[i] = s / n;
+  }
+  let max = 0;
+  for (const i of ok) if (sm[i] > max) max = sm[i];
+  return { score: sm, raw: score, parts: parts, max: max, weights: w };
+}
+
+// 스윙 후보 목록. 시간 오름차순. 각 후보 {idx, t, score, parts}
+export function findSwingCandidates(frames, hand, W, H, stroke, opts) {
+  const o = opts || {};
+  const feat = features(frames, hand, W, H);
+  if (!feat.ok.length) return { list: [], fps: feat.fps, max: 0, feat: feat };
+  const sig = scoreSeries(feat, stroke);
+  const rows = feat.rows, ok = feat.ok, idxOfK = ok;
+  const peaks = [];
+  for (let k = 0; k < idxOfK.length; k++) {
+    const i = idxOfK[k];
+    if (rows[i].wv < 0.5) continue;
+    if (sig.score[i] < PEAK_FRAC * sig.max) continue;
+    if (sig.parts[i].speed < 0.2 && sig.parts[i].high < 0.5) continue;
+    const lo = k > 0 ? sig.score[idxOfK[k - 1]] : -1;
+    const hi = k + 1 < idxOfK.length ? sig.score[idxOfK[k + 1]] : -1;
+    if (sig.score[i] < lo || sig.score[i] < hi) continue;
+    peaks.push(i);
+  }
+  // 점수 높은 것부터, 시간상 너무 가까운 것은 한 스윙으로 합친다.
+  peaks.sort((a, b) => sig.score[b] - sig.score[a]);
+  const keep = [];
+  const sep = o.minSep || MIN_SEP_S;
+  for (const i of peaks) {
+    if (keep.some(j => Math.abs(rows[j].t - rows[i].t) < sep)) continue;
+    keep.push(i);
+    if (keep.length >= (o.max || 4)) break;
+  }
+  keep.sort((a, b) => rows[a].t - rows[b].t);
+  return {
+    list: keep.map(i => ({ idx: i, t: rows[i].t, score: sig.score[i], parts: sig.parts[i] })),
+    fps: feat.fps, max: sig.max, feat: feat, signals: sig
+  };
+}

@@ -1,0 +1,233 @@
+/* 서브 3D — 5단계 체크포인트 프로토타입 (다크 스튜디오 + 네온 라임 #ccff00 / 네온 레드 #ff2d55) */
+:root {
+  --lime: #ccff00;
+  --red: #ff2d55;
+  --ink: #05070a;
+  --ink-2: #0b1017;
+  --text: #eef2f7;
+  --muted: rgba(226, 235, 246, 0.62);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; background: var(--ink); overflow: hidden;
+  font-family: "Noto Sans CJK KR", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, -apple-system, sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+#app {
+  position: fixed; inset: 0; overflow: hidden;
+  background:
+    radial-gradient(120% 85% at 50% 36%, #1c2632 0%, #0d141d 42%, #05070b 100%);
+  user-select: none; -webkit-user-select: none;
+}
+#gl {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  touch-action: none; cursor: grab; outline: none;
+}
+#gl:active { cursor: grabbing; }
+#shutter2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+#shutterBtn {
+  height: 30px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(200, 220, 255, 0.2);
+  background: rgba(12, 17, 24, 0.72); color: rgba(230, 238, 250, 0.82); font: inherit; font-size: 10.5px;
+  font-weight: 700; cursor: pointer; flex: none; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#shutterBtn.on { background: var(--lime); color: #0b0e04; border-color: var(--lime); box-shadow: 0 0 12px rgba(204, 255, 0, 0.35); }
+#slowmoBtn {
+  height: 30px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(200, 220, 255, 0.2);
+  background: rgba(12, 17, 24, 0.72); color: rgba(230, 238, 250, 0.82); font: inherit; font-size: 10.5px;
+  font-weight: 700; cursor: pointer; flex: none; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#slowmoBtn.on { background: var(--lime); color: #0b0e04; border-color: var(--lime); box-shadow: 0 0 12px rgba(204, 255, 0, 0.35); }
+#vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(118% 100% at 50% 46%, rgba(0,0,0,0) 50%, rgba(0,0,0,0.58) 100%);
+}
+
+/* 스윙 전환 바 (상단) — 3.1 통합 7종: 좁은 화면에서는 줄바꿈으로 7개 모두 보이게 */
+#strokes {
+  position: absolute; left: 0; right: 0; top: 0; z-index: 6;
+  display: flex; justify-content: center; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px 10px; pointer-events: none;
+  background: linear-gradient(180deg, rgba(5, 7, 11, 0.82) 0%, rgba(5, 7, 11, 0.38) 70%, rgba(5, 7, 11, 0) 100%);
+}
+#strokes button {
+  pointer-events: auto; appearance: none; font: inherit; font-size: 11.5px; font-weight: 800; letter-spacing: 0.02em;
+  color: rgba(230, 238, 250, 0.86); background: rgba(10, 14, 20, 0.78);
+  border: 1px solid rgba(200, 220, 255, 0.2); border-radius: 999px; padding: 6px 12px; cursor: pointer;
+  white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+#strokes button small { font-size: 9px; font-weight: 700; opacity: 0.6; letter-spacing: 0.05em; }
+#strokes button.on { background: var(--lime); border-color: var(--lime); color: #0b0e04; box-shadow: 0 0 14px rgba(204, 255, 0, 0.45); }
+#strokes button.on small { opacity: 0.72; }
+
+#overlaySvg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+
+.callout {
+  position: absolute; left: 0; top: 0; white-space: nowrap;
+  padding: 4px 9px 5px; border-radius: 3px;
+  background: var(--lime); color: #0c1002;
+  font-weight: 800; font-size: 11.5px; line-height: 1.1; letter-spacing: 0.045em;
+  box-shadow: 0 0 16px rgba(204, 255, 0, 0.55), 0 0 2px rgba(204, 255, 0, 0.95);
+  will-change: transform;
+}
+
+#hud { position: absolute; left: 20px; top: 54px; pointer-events: none; max-width: min(46vw, 520px); }
+#kicker {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.16em; color: var(--muted);
+  display: flex; align-items: center; gap: 6px;
+}
+.kdot { width: 7px; height: 7px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 10px var(--lime); display: inline-block; flex: none; }
+.sep { opacity: 0.5; }
+#stageRow { display: flex; align-items: center; gap: 10px; margin-top: 9px; }
+#badge {
+  width: 34px; height: 34px; border-radius: 50%; background: var(--lime); color: #0b0e04;
+  font-weight: 900; font-size: 20px; display: grid; place-items: center; flex: none;
+  box-shadow: 0 0 18px rgba(204, 255, 0, 0.5);
+}
+#stageTitle {
+  margin: 0; font-size: 33px; line-height: 1; font-weight: 900; letter-spacing: 0.01em;
+  color: #f6f9fd; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
+}
+#stageDesc {
+  margin: 9px 0 0 0; font-size: 13px; line-height: 1.45; color: rgba(232, 240, 250, 0.88);
+  word-break: keep-all; max-width: 330px;
+}
+#dots { display: flex; gap: 6px; margin-top: 11px; }
+#dots i { width: 14px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.18); transition: width 0.2s, background 0.2s; }
+#dots i.on { background: var(--lime); box-shadow: 0 0 8px rgba(204, 255, 0, 0.8); width: 26px; }
+
+#angles { position: absolute; right: 16px; top: 54px; display: flex; gap: 6px; }
+#angles button {
+  appearance: none; font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+  border: 1px solid rgba(200, 220, 255, 0.18); background: rgba(10, 14, 20, 0.62);
+  color: rgba(230, 238, 250, 0.82); border-radius: 999px; padding: 6px 11px; cursor: pointer;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); white-space: nowrap;
+}
+#angles button small { font-weight: 500; opacity: 0.65; margin-left: 2px; font-size: 10px; }
+#angles button.on { background: var(--lime); border-color: var(--lime); color: #0b0e04; box-shadow: 0 0 14px rgba(204, 255, 0, 0.45); }
+#angles button.on small { opacity: 0.72; }
+
+#dock {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 16px 20px;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+  background: linear-gradient(180deg, rgba(5, 7, 11, 0) 0%, rgba(5, 7, 11, 0.7) 40%, rgba(5, 7, 11, 0.92) 100%);
+}
+#chips { display: flex; gap: 6px; flex-wrap: wrap; pointer-events: auto; }
+#chips button {
+  appearance: none; font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.03em;
+  color: rgba(230, 238, 250, 0.8); background: rgba(14, 19, 27, 0.74);
+  border: 1px solid rgba(200, 220, 255, 0.16); border-radius: 999px;
+  padding: 6px 11px 6px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+}
+#chips button b {
+  display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14); color: #fff; font-size: 10px; font-weight: 800;
+}
+#chips button.on { background: var(--lime); border-color: var(--lime); color: #0b0e04; box-shadow: 0 0 14px rgba(204, 255, 0, 0.4); }
+#chips button.on b { background: #0b0e04; color: var(--lime); }
+
+#transport { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
+#playBtn {
+  width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--lime); color: #0b0e04;
+  font-size: 13px; font-weight: 900; cursor: pointer; flex: none; box-shadow: 0 0 14px rgba(204, 255, 0, 0.4);
+  display: grid; place-items: center; padding: 0;
+}
+#speeds { display: flex; gap: 4px; flex: none; }
+#speeds button {
+  height: 30px; padding: 0 8px; border-radius: 999px; border: 1px solid rgba(200, 220, 255, 0.2);
+  background: rgba(12, 17, 24, 0.72); color: rgba(230, 238, 250, 0.82); font: inherit; font-size: 10.5px;
+  font-weight: 700; cursor: pointer; flex: none; font-variant-numeric: tabular-nums;
+}
+#speeds button.on { background: var(--lime); color: #0b0e04; border-color: var(--lime); }
+#scrub { flex: 1; min-width: 0; accent-color: var(--lime); height: 22px; cursor: pointer; }
+#timeRead { font-size: 11px; font-variant-numeric: tabular-nums; color: rgba(230, 238, 250, 0.72); width: 60px; text-align: right; flex: none; }
+#hint { font-size: 10px; letter-spacing: 0.03em; color: rgba(220, 232, 246, 0.42); text-align: center; }
+
+#loading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
+  background: rgba(5, 7, 11, 0.88); font-size: 13px; color: #dfe8f3; z-index: 20; transition: opacity 0.35s;
+}
+#loading.hide { opacity: 0; pointer-events: none; }
+.spin {
+  width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: var(--lime); animation: sp 0.9s linear infinite; display: inline-block;
+}
+@keyframes sp { to { transform: rotate(360deg); } }
+
+#credit { position: absolute; right: 12px; bottom: 4px; max-width: 72%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 8.5px; letter-spacing: 0.02em; color: rgba(210, 222, 236, 0.36); pointer-events: none; }
+
+/* 영상 렌더용 클린 뷰: 3D 씬만 전체 화면에 표시 */
+.clean #hud, .clean #angles, .clean #dock, .clean #labels, .clean #overlaySvg, .clean #credit, .clean #strokes { display: none !important; }
+#cleanBadge {
+  display: none; position: absolute; left: 22px; top: 18px; z-index: 7; pointer-events: none;
+}
+.clean #cleanBadge { display: block; }
+.clean #cleanBadge:empty { display: none; }
+#cleanBadge .cbKo { font-size: 30px; font-weight: 900; letter-spacing: 0.01em; color: #f6f9fd; line-height: 1; text-shadow: 0 2px 16px rgba(0,0,0,.6); }
+#cleanBadge .cbEn { font-size: 11px; font-weight: 800; letter-spacing: 0.16em; color: var(--lime); margin-top: 6px; }
+#cleanBadge .cbSrc { font-size: 9.5px; font-weight: 600; letter-spacing: 0.05em; color: rgba(226, 235, 246, 0.62); margin-top: 5px; }
+
+/* 중간 폭(태블릿·가로 폰): 영문 약어를 숨겨 7종이 한 줄에 들어오게 */
+@media (max-width: 1000px) {
+  #strokes button small { display: none; }
+  #strokes button { font-size: 11px; padding: 5px 10px; }
+}
+
+/* portrait phones (390×844 등) */
+@media (max-width: 640px) {
+  #strokes { gap: 4px; row-gap: 4px; padding: 6px 6px 8px; }
+  #strokes button { font-size: 10px; padding: 5px 8px; }
+  #strokes button small { display: none; }
+  #hud { left: 12px; top: 86px; max-width: 66vw; }
+  #kicker { font-size: 9px; letter-spacing: 0.14em; }
+  #badge { width: 27px; height: 27px; font-size: 16px; }
+  #stageRow { margin-top: 7px; gap: 8px; }
+  #stageTitle { font-size: 25px; }
+  #stageDesc { font-size: 11.5px; max-width: 236px; margin-top: 6px; line-height: 1.4; }
+  #dots { margin-top: 8px; }
+  #angles { flex-direction: column; align-items: flex-end; right: 10px; top: 86px; gap: 5px; }
+  #angles button { padding: 5px 9px; font-size: 10.5px; }
+  #dock { padding: 8px 10px 10px; gap: 7px; }
+  #chips { gap: 5px; }
+  #chips button { font-size: 10px; padding: 5px 9px 5px 6px; }
+  #chips button b { width: 14px; height: 14px; font-size: 9px; }
+  #credit { display: none; }
+  #hint { font-size: 9.5px; }
+  #timeRead { width: 54px; font-size: 9.5px; }
+  #speeds { gap: 3px; }
+  #speeds button { height: 26px; padding: 0 6px; font-size: 9.5px; }
+  #slowmoBtn { height: 26px; padding: 0 5px; font-size: 9px; }
+  #shutterBtn { height: 26px; padding: 0 6px; font-size: 9.5px; }
+  .callout { font-size: 10.5px; padding: 3px 7px 4px; }
+}
+
+/* landscape, short height (900×700 등) */
+@media (orientation: landscape) and (max-height: 760px) {
+  #hud { top: 52px; left: 20px; max-width: 33vw; }
+  #stageTitle { font-size: 34px; }
+  #stageDesc { max-width: 270px; }
+  #hint { display: none; }
+  #dock { padding-bottom: 12px; }
+}
+
+/* ── 3.2: 비교 카드(표준 vs 내 스윙) 임베드 모드 (?embed=1) ───────────────── */
+#stageKo { display: none; }
+html.embed #strokes, html.embed #angles, html.embed #dock, html.embed #credit,
+html.embed #vignette, html.embed #kicker, html.embed #stageDesc { display: none !important; }
+html.embed #hud { left: 10px; top: 8px; max-width: calc(100% - 20px); }
+html.embed #stageRow { gap: 6px; margin-top: 0; }
+html.embed #badge { width: 22px; height: 22px; font-size: 13px; box-shadow: none; }
+html.embed #stageTitle { font-size: 15px; letter-spacing: .05em; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+html.embed #stageKo { display: inline-block; font-size: 11.5px; font-weight: 800; color: var(--lime); letter-spacing: .02em; text-shadow: 0 1px 6px rgba(0,0,0,.7); }
+html.embed #dots { display: none; }
+html.embed #dots i { width: 10px; height: 3px; }
+html.embed #dots i.on { width: 18px; box-shadow: none; }
+html.embed .callout { font-size: 9px; padding: 2px 5px 3px; letter-spacing: .03em; box-shadow: 0 0 8px rgba(204, 255, 0, 0.32), 0 0 1px rgba(204, 255, 0, 0.9); border-radius: 2px; }
+html.embed #loading { font-size: 11px; }
+/* 겹쳐 보기(투명 배경): 비디오 위에 3D 표준만 얹는다 */
+html.embed-clear, html.embed-clear body { background: transparent !important; }
+html.embed-clear #app { background: transparent !important; }
+html.embed-clear #shutter2d { display: none; }
