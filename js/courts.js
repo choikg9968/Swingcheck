@@ -33,6 +33,11 @@ const REGION_JUMPS = [
   { key: "gwangju", label: "광주", lat: 35.1595, lng: 126.8526, level: 8 },
   { key: "jeju", label: "제주", lat: 33.4996, lng: 126.5312, level: 8 }
 ];
+// 2026-12-23: 지역 검색 기준 통일 — 고른 지역 밖의 확인 DB(수원·용인·화성)는 목록에서 태운다.
+//  · 시·도 칩: 중심 반경 20km (서울 중심에서 가장 가까운 확인 코트가 26.7km → 서울·인천·광주 등은 0곳)
+//  · 경기 칩: 수원·화성·용인 확인 DB 전체(모두 경기도)
+const REGION_SCOPE_KM = 20;
+const GPS_FALLBACK_KM = 3;   // 지도 bounds를 못 읽을 때만 쓰는 내 위치 주변 반경
 
 // 위치 권한이 없거나 거부돼도 바로 시험할 수 있는 기본 중심점(공공기관·역 기준)
 const BASES = {
@@ -289,6 +294,47 @@ function bookingInfoFor(c, dateStr, now) {
     detailLines: detailLines, note: note, channelName: channelName
   };
 }
+// 2026-12-23: '예약 가능 우선' 정렬 티어 — 확인된 메타데이터만 사용한다(카카오 실시간 결과에 빈자리·예약 가능을 지어내지 않음).
+//  · 1군: 실제 온라인 예약/예약 링크가 확인된 확인 DB 항목
+//  · 2군: 확인 DB 중 전화·상담 등 확인 필요 + 카카오 실시간 결과(예약·빈자리 확인 필요)
+//  · 3군: 예약 불가·임시 폐쇄로 표기된 확인 DB 항목
+const PRIVATE_ONLINE_RE = /네이버예약|라켓타임|스매시|홈페이지 예약|자체 앱|자체 사이트/;
+function shopBookingLink(c) {
+  const u = String(c.reserve_url || "");
+  if (!u) return false;
+  if (/naver\.me|smartstore|booking|reserve|ticket/i.test(u)) return true;
+  return /예약|접수|주문|스토어|쇼핑몰/.test([c.tag, c.note].join(" "));
+}
+function lessonBookingLink(p) {
+  const u = String(p.link || "");
+  if (!u) return false;
+  return /racketime|tennispace\.co\.kr|dailytennis24|naver\.me|booking|reserve|smaxh|smartstore|ticket/i.test(u);
+}
+function bookingTier(c) {
+  if (isShop(c)) return shopBookingLink(c) ? 1 : 2;
+  if (isLesson(c)) return lessonBookingLink(c) ? 1 : 2;
+  if (c.booking_state === "unavailable") return 3;
+  const info = bookingInfoFor(c);
+  if (info.status === "unavailable") return 3;
+  if (c.kind === "private") return PRIVATE_ONLINE_RE.test(c.tag || "") ? 1 : 2;
+  if (c.booking_state === "day_before") return info.status === "open" ? 1 : 2;
+  return 2;
+}
+function bookBadgeHTML(c) {
+  const t = bookingTier(c);
+  if (t === 1) {
+    if (isLesson(c)) return '<span class="ct-badge book t1">예약 링크</span>';
+    if (isShop(c)) return '<span class="ct-badge book t1">예약·주문 링크</span>';
+    return c.kind === "private" ? '<span class="ct-badge book t1">온라인 예약·대관</span>' : '<span class="ct-badge book t1">온라인 예약</span>';
+  }
+  if (t === 2 && !isShop(c) && !isLesson(c)) {
+    if (c.kind === "private") return '<span class="ct-badge book t2">전화·예약 확인</span>';
+    const info = bookingInfoFor(c);
+    if (info.status === "upcoming" || info.status === "unknown") return "";   // 기존 오픈 예정·오픈일 미확인 배지 유지
+    return '<span class="ct-badge book t2">예약·빈자리 확인</span>';
+  }
+  return "";
+}
 function memoKeyFor(c) { return c.id + "|" + booking.dateStr + "|" + booking.time; }
 function loadOpenMemos() { try { const o = JSON.parse(localStorage.getItem(OPEN_MEMO_KEY) || "{}"); return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; } }
 function hasOpenMemo(c) { return !!loadOpenMemos()[memoKeyFor(c)]; }
@@ -323,6 +369,7 @@ const state = {
   geo: null, geoKind: null, geoAcc: null, presetKey: null, geoLabel: "",
   sortNear: false, selected: null, liveSelected: null,
   regionJump: null,   // 전국 지역 바로가기로 고른 지역 {key,label,lat,lng,level} — 탭을 바꿔도 그 지역에서 검색한다
+  sortBook: true,     // 2026-12-23: 예약 가능 우선 정렬(온라인 예약 → 확인 필요 → 예약불가, 묶음 안 가까운 순)
   lastItems: [], mapPending: false
 };
 
@@ -401,9 +448,69 @@ function haversine(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 function distText(km) { return km < 1 ? Math.round(km * 1000) + "m" : km.toFixed(1) + " km"; }
+// 2026-12-23: 거리·정렬 기준점 — 내 위치(GPS) → 고른 지역 중심 → 없음.
+function refCenter() {
+  if (state.geo) return state.geo;
+  const r = state.regionJump;
+  if (r && r.key !== "all") return { lat: r.lat, lng: r.lng };
+  return null;
+}
+function refLabel() {
+  if (state.geo) return state.geoLabel || "";
+  const r = state.regionJump;
+  return r && r.key !== "all" ? r.label + " 기준" : "";
+}
+function distSortOn() {
+  if (!refCenter()) return false;
+  if (state.sortNear) return true;
+  return !!(state.regionJump && state.regionJump.key !== "all");
+}
+// 내 위치(GPS) 모드에서는 지금 보이는 지도 bounds 안의 확인 DB만 보여 준다.
+function geoBounds() {
+  if (state.geoKind !== "gps" || kk.status !== "ready" || !kk.map || typeof kk.map.getBounds !== "function") return null;
+  try {
+    const b = kk.map.getBounds();
+    const sw = b.getSouthWest(), ne = b.getNorthEast();
+    return { swLat: sw.getLat(), swLng: sw.getLng(), neLat: ne.getLat(), neLng: ne.getLng() };
+  } catch (e) { return null; }
+}
+function boundsSig() {
+  const b = geoBounds();
+  return b ? [b.swLat.toFixed(4), b.swLng.toFixed(4), b.neLat.toFixed(4), b.neLng.toFixed(4)].join(",") : "";
+}
+// 고른 지역 밖의 확인 DB 항목을 거른다(광주 칩 → 광주광역시 기준, 수원/용인/화성 확인분은 안 나온다).
+function verifiedInRegion(c) {
+  const r = state.regionJump;
+  if (r) {
+    if (r.key === "all") return true;
+    if (r.key === "gyeonggi") return c.region === "suwon" || c.region === "hwaseong" || c.region === "yongin";
+    if (c.lat == null || c.lng == null) return false;
+    if (r.key === "q") {
+      const lab = String(r.label || "");
+      // '경기도 광주시'를 '경기 전체'로 오인하지 않는다.
+      if (/광주시/.test(lab)) return haversine(r.lat, r.lng, c.lat, c.lng) <= 15;
+      const hit = ["수원", "용인", "화성", "동탄"].find((k) => lab.indexOf(k) >= 0);
+      if (hit) {
+        const hay = [c.name, c.address, c.district, c.neighborhood, c.area, REGION_NAME[c.region] || ""].join(" ");
+        return hay.indexOf(hit) >= 0;
+      }
+      if (/경기/.test(lab)) return c.region === "suwon" || c.region === "hwaseong" || c.region === "yongin";
+      return haversine(r.lat, r.lng, c.lat, c.lng) <= 15;
+    }
+    return haversine(r.lat, r.lng, c.lat, c.lng) <= REGION_SCOPE_KM;
+  }
+  if (state.geoKind === "gps") {
+    if (c.lat == null || c.lng == null) return false;
+    const b = geoBounds();
+    if (b) return c.lat >= b.swLat && c.lat <= b.neLat && c.lng >= b.swLng && c.lng <= b.neLng;
+    return haversine(state.geo.lat, state.geo.lng, c.lat, c.lng) <= GPS_FALLBACK_KM;
+  }
+  return true;
+}
 function courtDist(c) {
-  if (!state.geo || c.lat == null || c.lng == null) return null;
-  return haversine(state.geo.lat, state.geo.lng, c.lat, c.lng);
+  const rc = refCenter();
+  if (!rc || c.lat == null || c.lng == null) return null;
+  return haversine(rc.lat, rc.lng, c.lat, c.lng);
 }
 function byNear(a, b) {
   const da = courtDist(a), db = courtDist(b);
@@ -412,11 +519,11 @@ function byNear(a, b) {
 function activeItems() {
   if (!DATA) return [];
   if (state.tab === "shops") {
-    let items = DATA.courts.filter(shopMatches);
-    if (state.shops.sortNear && state.geo) items = items.slice().sort(byNear);
+    let items = DATA.courts.filter(shopMatches).filter(verifiedInRegion);
+    if ((state.shops.sortNear || (state.regionJump && state.regionJump.key !== "all")) && refCenter()) items = items.slice().sort(byNear);
     return items;
   }
-  let items = DATA.courts.filter(courtMatches);
+  let items = DATA.courts.filter(courtMatches).filter(verifiedInRegion);
   const bad = isBadWeather();
   if (state.courts.indoorOnly && bad) items = items.filter((c) => c.type === "indoor");
   if (bad) {
@@ -426,10 +533,10 @@ function activeItems() {
     items = items.slice().sort((a, b) => {
       const ia = a.type === "indoor" ? 0 : 1, ib = b.type === "indoor" ? 0 : 1;
       if (ia !== ib) return ia - ib;
-      if (state.sortNear && state.geo) { const d = byNear(a, b); if (d) return d; }
+      if (distSortOn()) { const d = byNear(a, b); if (d) return d; }
       return order.get(a.id) - order.get(b.id);
     });
-  } else if (state.sortNear && state.geo) {
+  } else if (distSortOn()) {
     items = items.slice().sort(byNear);
   }
   return items;
@@ -526,7 +633,10 @@ const kk = {
   searching: false,
   searchSeq: 0,
   searchPending: null,
-  idleBound: false
+  idleBound: false,
+  listSig: "",               // 합쳐진 목록(확인 + 카카오 실시간) 렌더 서명
+  boundsSig: "",             // 내 위치 GPS 모드에서 마지막으로 반영한 지도 bounds
+  pendingRegionQuery: ""     // 지도 준비 전에 입력한 지역 검색어
 };
 
 function kakaoPos(c) {
@@ -625,6 +735,11 @@ function initKakaoMap() {
   kkShowError(false);
   renderKakao(state.lastItems || []);
   scheduleAreaSearch({ debounce: 700 });
+  if (kk.pendingRegionQuery) {
+    const q = kk.pendingRegionQuery;
+    kk.pendingRegionQuery = "";
+    setTimeout(() => { try { locateAndSearch(q); } catch (e) { /* ignore */ } }, 0);
+  }
 }
 
 function activateKakao() {
@@ -699,7 +814,7 @@ function kakaoFocusGeo(opts) {
   const o = opts || {};
   const near = nearestCourtKm(state.geo);
   let level;
-  if (state.geoKind === "gps") level = near < 0.8 ? 4 : (near < 3 ? 5 : 6);
+  if (state.geoKind === "gps") level = near < 3 ? 6 : 7;   // 2026-12-23: 주변 결과가 보이도록 가까우면 6(약 1.5km 반경)
   else level = near < 1.5 ? 4 : (near < 6 ? 6 : 8);
   const pos = new kakao.maps.LatLng(state.geo.lat, state.geo.lng);
   if (o.smooth) {
@@ -796,7 +911,8 @@ function kakaoShowInfo(c) {
 
 // ── 카카오 실시간 검색 결과: 거리·안내 ──────────────────────────────────────
 function liveDist(l) {
-  if (state.geo) return haversine(state.geo.lat, state.geo.lng, l.lat, l.lng);
+  const rc = refCenter();
+  if (rc) return haversine(rc.lat, rc.lng, l.lat, l.lng);
   if (l.distance != null && l.distance !== "" && isFinite(Number(l.distance))) return Number(l.distance) / 1000;
   return null;
 }
@@ -810,7 +926,7 @@ function kakaoShowLiveInfo(l) {
   const pu = safeHttpUrl(l.place_url);
   const tab = l.tab || state.tab;
   const liveBadge = (LIVE_BADGE[tab] || LIVE_BADGE.courts) + " · 예약 정보 없음";
-  const honest = tab === "coach" ? "레슨·수강료는 장소/전화 확인" : (tab === "shops" ? "공임·영업시간은 장소/전화 확인" : "예약 오픈일 정보 없음 · 장소 상세/전화 확인");
+  const honest = tab === "coach" ? "레슨·수강료는 장소/전화 확인" : (tab === "shops" ? "공임·영업시간은 장소/전화 확인" : "예약·빈자리 확인은 장소 상세/전화로");
   const el = document.createElement("div");
   el.className = "ct-kk-info ct-kk-info-live";
   el.innerHTML =
@@ -841,11 +957,13 @@ function liveCardHTML(l) {
   const sel = state.liveSelected === l.id;
   const tab = l.tab || (isFindTab(state.tab) ? state.tab : "courts");
   const badge = LIVE_BADGE[tab] || LIVE_BADGE.courts;
-  const honest = tab === "coach" ? "레슨·수강료는 장소/전화 확인" : (tab === "shops" ? "공임·영업시간은 장소/전화 확인" : "예약 오픈일 정보 없음 · 장소 상세/전화 확인");
+  const honest = tab === "coach" ? "레슨·수강료는 장소/전화 확인" : (tab === "shops" ? "공임·영업시간은 장소/전화 확인" : "예약·빈자리 확인은 장소 상세/전화로");
+  const tier2Badge = tab === "coach" ? "상담·문의 확인" : (tab === "shops" ? "방문·전화 확인" : "예약·빈자리 확인");
   return '<article class="ct-card ct-live-card ct-live-' + esc(tab) + (sel ? " kk-sel" : "") + '" data-live-id="' + esc(l.id) + '">' +
     '<div class="ct-card-head"><div><h3 class="ct-card-title"><button type="button" class="ct-title-btn" data-live-open="' + esc(l.id) + '">' + esc(l.name) + '</button></h3>' +
     '<p class="ct-card-sub">' + esc(l.category || "카카오 장소") + '</p></div></div>' +
     '<div class="ct-badges"><span class="ct-badge live">' + esc(badge) + '</span>' +
+      '<span class="ct-badge book t2">' + esc(tier2Badge) + '</span>' +
       (d != null ? '<span class="ct-badge dist" data-dist="' + d.toFixed(3) + '">' + distText(d) + '</span>' : "") +
     '</div>' +
     '<div class="ct-kv"><span class="ct-k">주소</span>' + esc(l.address || "주소 정보 없음") + '</div>' +
@@ -859,33 +977,120 @@ function liveCardHTML(l) {
     '</article>';
 }
 
-function renderLiveList() {
-  const body = $("#ctLiveBody");
-  if (!body) return;
-  const isFind = isFindTab(state.tab);
-  if (!isFind || kk.status !== "ready") { body.hidden = true; return; }
+// 2026-12-23: 확인 DB + 카카오 실시간 결과를 한 목록으로 합쳐 티어(예약 가능 우선) → 가까운 순으로 그린다.
+//  · 광주처럼 확인 DB가 없는 지역에서는 카카오 실시간 결과만(전부 그 지역 것) 나온다.
+//  · 카카오 실시간 결과는 예약 가능하다고 지어내지 않고 '예약·빈자리 확인' 티어2로만 둔다.
+function tierLabel(tab, tier) {
+  if (tier === 1) return tab === "shops" ? "온라인 예약·주문 링크" : (tab === "coach" ? "예약 링크 있음" : "온라인 예약 가능");
+  if (tier === 3) return "예약 불가·휴장";
+  return tab === "shops" ? "방문·전화 확인 (카카오 실시간 포함)" : (tab === "coach" ? "상담·문의 확인 (카카오 실시간 포함)" : "예약·빈자리 확인 필요 (카카오 실시간 포함)");
+}
+function cmpDist(a, b) { return (a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist); }
+function currentListEntries() {
   const tab = state.tab;
-  const lives = kk.liveByTab[tab] || [];
-  const status = kk.liveStatus[tab] || "";
-  const title = $("#ctLiveTitle");
-  if (title) title.textContent = "카카오 실시간 검색 · " + (LIVE_TAB_LABEL[tab] || "주변 장소");
-  const st = $("#ctLiveStatus");
-  if (st) st.textContent = status;
-  const list = $("#ctLiveList");
-  if (list) list.innerHTML = lives.length ? lives.map(liveCardHTML).join("") : "";
-  body.hidden = !(lives.length || status);
+  const ents = [];
+  (state.lastItems || []).forEach((c, i) => ents.push({ t: "v", c: c, tier: bookingTier(c), dist: courtDist(c), order: i }));
+  (kk.liveByTab[tab] || []).forEach((l, i) => ents.push({ t: "l", l: l, tier: 2, dist: liveDist(l), order: 1000 + i }));
+  const distOn = distSortOn();
+  if (state.sortBook) {
+    ents.sort((a, b) => (a.tier - b.tier) || (distOn ? cmpDist(a, b) : 0) || (a.order - b.order));
+  } else if (distOn) {
+    ents.sort((a, b) => cmpDist(a, b) || (a.order - b.order));
+  }
+  return { ents: ents, distOn: distOn };
+}
+function emptyListText(tab) {
+  if (tab === "shops") return "이 지역에서 테니스 용품·스트링 샵을 찾지 못했어요";
+  if (tab === "coach") return "이 지역에서 테니스 레슨·아카데미를 찾지 못했어요";
+  return "이 지역에서 테니스 코트를 찾지 못했어요";
+}
+function renderLiveList() {
+  if (!isFindTab(state.tab)) return;
+  const tab = state.tab;
+  const listEl = tab === "courts" ? $("#ctList") : (tab === "shops" ? $("#ctShopList") : $("#coList"));
+  if (!listEl) return;
+  const res = currentListEntries();
+  const ents = res.ents, distOn = res.distOn;
+  const lbl = refLabel();
+  const isPending = (kk.liveStatus[tab] || "") === "주변 검색 중…";
+  const sig = tab + "|" + state.sortBook + "|" + ents.map((e) => (e.t === "v" ? e.c.id : e.l.id) + ":" + e.tier).join(",") + "|" + (distOn ? lbl : "") + "|" + (isPending ? 1 : 0) + "|" + (kk.status || "");
+  if (kk.listSig !== sig) {
+    let html = "";
+    let lastTier = -1;
+    ents.forEach((e) => {
+      if (state.sortBook && e.tier !== lastTier) {
+        lastTier = e.tier;
+        const n = ents.filter((x) => x.tier === e.tier).length;
+        html += '<div class="ct-tier-sep t' + e.tier + '"><span class="ct-tier-name">' + esc(tierLabel(tab, e.tier)) + '</span><span class="ct-tier-n">' + n + '곳</span></div>';
+      }
+      if (e.t === "v") html += tab === "coach" ? coachCardHTML(e.c) : cardHTML(e.c);
+      else html += liveCardHTML(e.l);
+    });
+    if (!ents.length) {
+      html = '<div class="ct-empty"><p>' + esc(isPending ? "이 지역 카카오 장소를 찾는 중…" : emptyListText(tab)) + '</p>' +
+        '<p class="ct-sub">' + esc(isPending ? "잠시만 기다려 주세요." : "지역 칩을 누르거나 위 지역 검색에 다른 동네 이름을 넣어 보세요.") + '</p></div>';
+    }
+    listEl.innerHTML = html;
+    kk.listSig = sig;
+  }
+  const vN = ents.filter((e) => e.t === "v").length;
+  const lN = ents.filter((e) => e.t === "l").length;
+  const t1 = ents.filter((e) => e.tier === 1).length;
+  const t3 = ents.filter((e) => e.t === "v" && e.tier === 3).length;
+  const t2 = ents.length - t1 - t3;
+  const st = kk.liveStatus[tab] || "";
+  const sortTxt = state.sortBook ? (" · 예약 가능 우선(온라인 " + t1 + " · 확인 " + t2 + " · 예약불가 " + t3 + ")") : "";
+  const nearTxt = distOn && lbl ? " · 가까운 순(" + lbl + ")" : "";
+  const liveTxt = lN ? ("카카오 실시간 " + lN + "곳") : (st && st !== "주변 검색 중…" ? st : "");
+  const countEl = tab === "courts" ? $("#ctCount") : (tab === "shops" ? $("#ctShopCount") : $("#coCount"));
+  if (countEl) {
+    if (tab === "courts") {
+      const total = DATA ? DATA.courts.filter((c) => !isShop(c)).length : 0;
+      let txt = "표시 " + ents.length + "곳 / 전체 " + total + "곳";
+      if (vN && lN) txt += " (확인 " + vN + " · 카카오 실시간 " + lN + ")";
+      else if (!vN && lN) txt += " (카카오 실시간 " + lN + ")";
+      else if (vN && !lN) txt += " (확인 " + vN + ")";
+      countEl.textContent = txt + sortTxt + nearTxt + (isPending ? " · 주변 검색 중…" : "") + (isBadWeather() ? " · 우천/강풍 실내 우선" : "");
+    } else if (tab === "shops") {
+      const total = DATA ? DATA.courts.filter(isShop).length : 0;
+      let txt = "표시 " + ents.length + "곳 / 전체 " + total + "곳";
+      if (lN) txt += " (확인 " + vN + " · 카카오 실시간 " + lN + ")";
+      countEl.textContent = txt + sortTxt + nearTxt + (isPending ? " · 주변 검색 중…" : "");
+    } else {
+      countEl.textContent = "코치·아카데미 " + vN + "곳 · 전체 " + COACH_LIST.length + "곳 · 공개 자료 기준" + (lN ? " · 카카오 실시간 " + lN + "곳" : (liveTxt ? " · " + liveTxt : "")) + sortTxt + nearTxt + (isPending ? " · 주변 검색 중…" : "");
+    }
+  }
+  const promptRow = $("#ctPromptRow");
+  if (promptRow) promptRow.hidden = !(tab === "courts" && vN > 0);
+  // 지역 범위 줄 — 지금 무엇을 기준으로 보고 있는지 한 줄로 표시
+  const scope = $("#ctRegionScope");
+  if (scope) {
+    let s = "";
+    if (state.regionJump) {
+      s = "지역: " + state.regionJump.label + " · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (liveTxt || "카카오 실시간 0곳"));
+    } else if (state.geoKind === "gps") {
+      s = "내 위치 주변 · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (liveTxt || "카카오 실시간 0곳"));
+    } else if (state.geoKind === "preset" || state.geoKind === "hub") {
+      s = "기준 " + (state.geoLabel || "") + " · 확인 DB " + vN + "곳 · " + (liveTxt || "카카오 실시간 0곳");
+    } else {
+      s = "전국 확인 DB " + vN + "곳 · " + (liveTxt || "카카오 실시간 검색 전") + " · 지역 칩이나 지역 검색으로 좁혀 보세요";
+    }
+    scope.textContent = s;
+  }
+  renderMapCount();
 }
 
 function renderMapCount() {
   const mc = $("#ctMapCount");
   if (!mc) return;
-  const isShops = state.tab === "shops";
   const items = state.lastItems || [];
-  const verifiedN = items.filter((c) => courtLL(c)).length;
+  const verifiedN = items.length;
   const liveN = (kk.liveByTab[state.tab] || []).length;
-  const nearOn = isShops ? state.shops.sortNear : state.sortNear;
-  const parts = ["확인 " + verifiedN + "곳"];
+  const nearOn = distSortOn();
+  const parts = [];
+  if (verifiedN > 0) parts.push("확인 " + verifiedN + "곳");
   if (state.regionJump) parts.push("지역: " + state.regionJump.label);
+  else if (state.geoKind === "gps") parts.push("내 위치 주변");
   if (kk.status === "failed") {
     parts.push("카카오맵을 불러오지 못했어요 · 인터넷 연결 후 다시 시도");
   } else if (kk.status === "loading") {
@@ -896,8 +1101,9 @@ function renderMapCount() {
     else if (liveN > 0) parts.push("카카오 실시간 " + liveN + "곳");
     else if (st) parts.push(st);
     if (kk.status === "ready") parts.push("카카오맵");
-    if (nearOn && state.geo) parts.push("가까운 순(" + state.geoLabel + ")");
+    if (nearOn && refLabel()) parts.push("가까운 순(" + refLabel() + ")");
   }
+  if (!parts.length) parts.push("확인 " + verifiedN + "곳");
   mc.textContent = parts.join(" · ");
 }
 
@@ -977,7 +1183,7 @@ function kakaoSelectLive(id, opts) {
   renderKakao(state.lastItems || []);
   const o = opts || {};
   if (!o.scroll) return;
-  const card = document.querySelector('#ctLiveList .ct-live-card[data-live-id="' + id + '"]');
+  const card = document.querySelector('#courtsView .ct-live-card[data-live-id="' + id + '"]');
   document.querySelectorAll("#courtsView .ct-card.kk-sel").forEach((x) => x.classList.remove("kk-sel"));
   if (card) {
     card.classList.add("kk-sel");
@@ -1020,13 +1226,20 @@ function renderKakao(items) {
   }
 
   // 첫 렌더 · 탭/필터 변경 · 기준 위치 변경 → 시야 맞춤
-  // 2026-12-23: 전국 지역 바로가기가 고른 지역이 있으면 그 지역을 유지한다(시야 맞춤으로 수원 권역에 끌려오지 않게).
-  const fitSig = state.tab + "|" + (state.regionJump ? "jump:" + state.regionJump.key + ":" + state.regionJump.lat.toFixed(2) + "," + state.regionJump.lng.toFixed(2) : "local") + "|" + items.map((c) => c.id).join(",");
+  // 2026-12-23: fitSig에서 항목 id를 빼서(지역·내 위치 모드) 목록 범위가 바뀌어도 지도가 기준점으로 되돌아가지 않게 한다.
+  const fitSig = fitSigOf(items);
   if (kk.pendingFocus && state.geo) {
     kk.pendingFocus = false;
     kk.focusedSig = fitSig;
-    kakaoFocusGeo({ smooth: state.geoKind === "gps" });
-    if (state.geoKind === "gps") scheduleAreaSearch({ force: true, debounce: 350 });
+    // 내 위치(GPS)는 즉시 이동(setCenter) — panTo 애니메이션 중간 좌표로 실시간 검색이 나가는 것을 막는다.
+    kakaoFocusGeo({ smooth: false });
+    kk.boundsSig = boundsSig();
+    if (state.geoKind === "gps") {
+      scheduleAreaSearch({ force: true, debounce: 180 });
+      setTimeout(() => { try { render(); } catch (e) { /* ignore */ } }, 0);   // 새 지도 bounds로 확인 DB 다시 거르기
+    } else {
+      scheduleAreaSearch({ force: true, debounce: 300 });
+    }
   } else if (kk.focusedSig !== fitSig) {
     kk.focusedSig = fitSig;
     if (state.regionJump) {
@@ -1042,6 +1255,12 @@ function renderKakao(items) {
   renderKakaoLive();
   renderMapCount();
   return true;
+}
+function fitSigOf(items) {
+  const t = state.tab;
+  if (state.regionJump) return t + "|jump:" + state.regionJump.key + ":" + state.regionJump.lat.toFixed(2) + "," + state.regionJump.lng.toFixed(2);
+  if (state.geo) return t + "|geo:" + state.geo.lat.toFixed(4) + "," + state.geo.lng.toFixed(4) + ":" + state.geoKind;
+  return t + "|local|" + (items || []).map((c) => c.id).join(",");
 }
 
 function renderMap(items) {
@@ -1065,18 +1284,57 @@ function applyRegionJump(r) {
 function renderRegionRow() {
   const el = $("#ctRegionRow");
   if (!el) return;
-  const cur = state.regionJump ? state.regionJump.key : "";
-  el.innerHTML = REGION_JUMPS.map((r) => '<button type="button" class="ct-chip ct-region-chip' + (cur === r.key ? " on" : "") +
-    '" data-region="' + esc(r.key) + '" aria-pressed="' + (cur === r.key ? "true" : "false") + '">' + esc(r.label) + '</button>').join("");
+  const cur = state.regionJump ? state.regionJump.key : (state.geoKind === "gps" ? "me" : "");
+  const lab = state.regionJump && state.regionJump.key === "q" ? String(state.regionJump.label || "") : "";
+  el.innerHTML = REGION_JUMPS.map((r) => {
+    const on = cur === r.key || (lab && r.key !== "me" && r.key !== "all" && lab.indexOf(r.label) === 0);
+    return '<button type="button" class="ct-chip ct-region-chip' + (on ? " on" : "") +
+      '" data-region="' + esc(r.key) + '" aria-pressed="' + (on ? "true" : "false") + '">' + esc(r.label) + '</button>';
+  }).join("");
 }
 
 function jumpRegion(key) {
-  if (key === "me") { requestGeo({ fromMap: true }); return; }
+  if (key === "me") { clearAllQueries(); requestGeo({ fromMap: true }); return; }
   const r = REGION_JUMPS.find((x) => x.key === key);
   if (!r) return;
   // 지역 칩은 입력한 검색어를 비우고 그 지역으로 간다.
-  ["#ctQ", "#ctShopQ", "#coQ"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+  clearAllQueries();
   jumpRegionTo({ key: r.key, label: r.label, lat: r.lat, lng: r.lng, level: r.level });
+}
+
+// 2026-12-23: 지역 검색어 해석 — 칩과 같은 이름(광주, 서울…)이나 내장 거점(영통역 등)은 바로 점프,
+//  나머지(광주 서구, 서울 강남, 부산 해운대…)는 카카오 장소 검색으로 중심을 찾는다.
+function resolveRegionQuery(q) {
+  const raw = String(q || "").trim();
+  if (!raw) return null;
+  const n = raw.replace(/\s+/g, "");
+  for (const r of REGION_JUMPS) {
+    if (r.gps || r.key === "all") continue;
+    if (n === r.label.replace(/\s+/g, "")) return { key: r.key, label: r.label, lat: r.lat, lng: r.lng, level: r.level };
+  }
+  const hub = findPlaceHub(raw);
+  if (hub) return { key: "q", label: hub.name, lat: hub.lat, lng: hub.lng, level: 6 };
+  return null;
+}
+function fallbackRegionFromLabel(q) {
+  const n = String(q || "").replace(/\s+/g, "");
+  for (const r of REGION_JUMPS) {
+    if (r.gps || r.key === "all") continue;
+    if (n.indexOf(r.label.replace(/\s+/g, "")) === 0) return { key: "q", label: String(q).trim(), lat: r.lat, lng: r.lng, level: 7 };
+  }
+  return null;
+}
+function runRegionSearch() {
+  const inp = $("#ctRegionQ");
+  const val = inp ? inp.value.trim() : "";
+  if (!val) return false;
+  const exact = resolveRegionQuery(val);
+  if (exact) {
+    if (exact.key === "me") { jumpRegion("me"); return true; }
+    jumpRegionTo(exact);
+    return true;
+  }
+  return locateAndSearch(val, { level: 7 });
 }
 
 // 도시·동네 검색어로 전국에서 위치를 찾아 지도를 옮기고, 현재 카테고리로 그 지역을 실시간 검색한다.
@@ -1084,7 +1342,13 @@ let locateSeq = 0;
 function locateAndSearch(q, opts) {
   const query = String(q || "").trim();
   const o = opts || {};
-  if (!query || kk.status !== "ready" || !kk.places) return false;
+  if (!query) return false;
+  if (kk.status !== "ready" || !kk.places) {
+    // 지도가 아직 준비 전이면 준비되는 대로 이 검색어를 실행한다.
+    kk.pendingRegionQuery = query;
+    ensureKakao();
+    return true;
+  }
   const seq = ++locateSeq;
   try {
     kk.places.keywordSearch(query, (data, status) => {
@@ -1094,8 +1358,12 @@ function locateAndSearch(q, opts) {
         const lat = Number(p.y), lng = Number(p.x);
         if (isFinite(lat) && isFinite(lng)) {
           jumpRegionTo({ key: "q", label: query, lat: lat, lng: lng, level: o.level || 7, fromQuery: true });
+          return;
         }
       }
+      const fb = fallbackRegionFromLabel(query);
+      if (fb) jumpRegionTo(fb);
+      else showToast("'" + query + "' 지역을 찾지 못했어요 · 지역 이름으로 검색해 보세요");
     }, { size: 1 });
   } catch (e) { return false; }
   return true;
@@ -1108,16 +1376,19 @@ function jumpRegionTo(r) {
   state.geo = null; state.geoKind = null; state.geoAcc = null; state.presetKey = null; state.geoLabel = "";
   state.sortNear = false; state.shops.sortNear = false;
   // 도시·동네 검색어로 옮긴 경우: 입력한 검색어는 입력칸에 남기고, 확인 목록 글자 필터만 풀어 전체를 보여 준다.
-  // (그 지역 결과는 지도 + 카카오 실시간 목록에 뜼다.)
+  // (그 지역 결과는 지도 + 카카오 실시간 목록에 뜬다.)
   state.courts.q = ""; state.shops.q = ""; state.coach.q = "";
-  kk.focusedSig = "";
+  // 다른 지역의 실시간 결과가 새 지역 목록에 잠시라도 남지 않도록 비운다.
+  kk.liveByTab = { courts: [], coach: [], shops: [] };
+  kk.liveStatus = { courts: "", coach: "", shops: "" };
+  kk.liveStatus[state.tab] = "주변 검색 중…";
+  kk.liveSig = ""; kk.listSig = ""; kk.focusedSig = "";
+  kk.boundsSig = "";
   renderRegionRow();
-  if (kk.status === "ready" && kk.map) {
-    applyRegionJump(r);
-    kk.focusedSig = state.tab + "|jump:" + r.key + ":" + r.lat.toFixed(2) + "," + r.lng.toFixed(2) + "|" + (state.lastItems || []).map((c) => c.id).join(",");
-    scheduleAreaSearch({ force: true, debounce: 160 });
-  }
+  if (kk.status === "ready" && kk.map) applyRegionJump(r);
   render();
+  if (kk.status === "ready") scheduleAreaSearch({ force: true, debounce: 160 });
+  else ensureKakao();
   renderMapCount();
 }
 
@@ -1144,6 +1415,14 @@ function onKakaoIdle() {
     } catch (e) { /* ignore */ }
   }
   scheduleAreaSearch({ debounce: 900 });
+  // 2026-12-23: 내 위치(GPS) 모드는 지도를 움직이면 보이는 bounds 안의 확인 DB도 다시 거른다.
+  if (state.geoKind === "gps" && state.geo && !state.regionJump) {
+    const bs = boundsSig();
+    if (bs && bs !== kk.boundsSig) {
+      kk.boundsSig = bs;
+      try { render(); } catch (e) { /* ignore */ }
+    }
+  }
 }
 
 function mapViewSig() {
@@ -1197,6 +1476,20 @@ function isVerifiedDuplicate(lat, lng, placeName, tab) {
   return false;
 }
 
+// 2026-12-23: 카카오 실시간 결과에서 테니스와 무관한 잡음(예: '플레져' 인터넷,IT>소프트웨어 · 음식점 · 카페 · 부동산 · 병원 등)을 거른다.
+function isTennisPlace(p, tab) {
+  const name = String((p && p.place_name) || "");
+  const cat = String((p && p.category_name) || "");
+  const nameHit = /테니스|스트링|라켓|tennis|string|racket/i.test(name);
+  const catHit = /스포츠|테니스|레저|용품|학원|체육|시설|운동/i.test(cat);
+  const deny = /인터넷,IT|소프트웨어|음식점|카페|주점|호프|부동산|병원|의원|약국|미용|편의점|마트|슈퍼|은행|숙박|모텔|호텔|가전|패션|자동차|주유|세탁|종교|대학교|공원|관공서|공공기관|기업/.test(cat);
+  if (nameHit) return !/인터넷,IT|소프트웨어/.test(cat);
+  if (deny) return false;
+  if (tab === "shops") return /스포츠|테니스|레저|용품|학원|시설/.test(cat);
+  if (tab === "coach") return /스포츠|테니스|레저|학원|시설|체육/.test(cat);
+  return catHit;
+}
+
 function runAreaSearch(opts) {
   const o = opts || {};
   if (kk.status !== "ready" || !kk.map || !kk.places) return;
@@ -1242,14 +1535,20 @@ function runAreaSearch(opts) {
     if (state.tab === tab) {
       const cleaned = [];
       const seen = new Set();
+      const seenNames = new Set();
       let dupN = 0;
+      let noiseN = 0;
       collected.forEach((p) => {
         if (cleaned.length >= LIVE_MAX) return;
         const lat = Number(p.y), lng = Number(p.x);
         if (!isFinite(lat) || !isFinite(lng)) return;
+        if (!isTennisPlace(p, tab)) { noiseN++; return; }
         const pid = String(p.id || (lat.toFixed(5) + "," + lng.toFixed(5)));
         if (seen.has(pid)) return;
         seen.add(pid);
+        const nname = normPlaceName(p.place_name);
+        if (nname && seenNames.has(nname + "|" + Math.round(lat * 200) + "," + Math.round(lng * 200))) return;
+        if (nname) seenNames.add(nname + "|" + Math.round(lat * 200) + "," + Math.round(lng * 200));
         if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) { dupN++; return; }
         cleaned.push({
           id: "live-" + pid, pid: pid, tab: tab,
@@ -1265,7 +1564,8 @@ function runAreaSearch(opts) {
       kk.liveByTab[tab] = cleaned;
       kk.liveStatus[tab] = cleaned.length ? ("검색 " + cleaned.length + "곳")
         : (hadError ? "카카오 검색을 불러오지 못했어요"
-          : (dupN > 0 ? "검색 " + dupN + "곳은 확인된 핀으로 표시 중" : "이 지역에서 카카오 검색 결과가 없어요"));
+          : (dupN > 0 ? "검색 " + dupN + "곳은 확인된 핀으로 표시 중"
+            : (noiseN > 0 ? "테니스 관련 결과가 없어요" : "이 지역에서 카카오 검색 결과가 없어요")));
       renderKakaoLive();
       renderMapCount();
     } else {
@@ -1460,9 +1760,9 @@ function cardHTML(c) {
   const hoursK = isShop(c) ? "영업" : "운영";
   return '<article class="ct-card" data-id="' + esc(c.id) + '">' +
     '<div class="ct-card-head"><div><h3 class="ct-card-title"><button type="button" class="ct-title-btn" data-open="' + esc(c.id) + '">' + esc(c.name) + '</button></h3>' +
-    '<p class="ct-card-sub">' + esc([c.district && c.district !== "-" ? c.district : "", c.neighborhood].filter(Boolean).join(" · ")) + '</p></div>' +
+    '<p class="ct-card-sub">' + esc([REGION_NAME[c.region] || "", c.district && c.district !== "-" ? c.district : "", c.neighborhood].filter(Boolean).join(" · ")) + '</p></div>' +
     '<button type="button" class="ct-fav-btn" data-fav="' + esc(c.id) + '" aria-pressed="' + (fav ? "true" : "false") + '" aria-label="즐겨찾기">' + STAR_SVG + '</button></div>' +
-    '<div class="ct-badges">' + distBadge + kindBadge(c) +
+    '<div class="ct-badges">' + distBadge + bookBadgeHTML(c) + kindBadge(c) +
     typeBadge + stateBadge(c) + bookingBadgeHTML(c) + '</div>' +
     cardWeatherHTML(c) +
     '<div class="ct-kv"><span class="ct-k">' + priceK + '</span>' + esc(c.price || "미확인") + '</div>' +
@@ -1508,20 +1808,13 @@ function renderCourtsPanel() {
   const items = activeItems();
   state.lastItems = items;
   const total = DATA.courts.filter((c) => !isShop(c)).length;
-  const countEl = $("#ctCount");
-  if (countEl) {
-    let countSuffix = state.sortNear && state.geo ? " · 가까운 순(" + state.geoLabel + ")" : "";
-    if (isBadWeather()) countSuffix += " · 우천/강풍 실내 우선" + (state.courts.indoorOnly ? " (실내만)" : "");
-    countEl.textContent = "표시 " + items.length + "곳 / 전체 " + total + "곳" + countSuffix;
-  }
-  const listEl = $("#ctList");
-  if (listEl) listEl.innerHTML = items.length ? items.map(cardHTML).join("") : '<div class="ct-empty"><p>조건에 맞는 코트가 없습니다</p><p class="ct-sub">검색어를 줄이거나 필터를 “전체”로 바꿔 보세요.</p></div>';
   const title = $("#ctMapTitle");
   if (title) title.textContent = "코트 지도";
   const legend = $("#ctMapLegend");
   if (legend) legend.innerHTML = '<span class="ct-leg-item public">🟢 공공(확인)</span><span class="ct-leg-item private">🔵 민간(확인)</span><span class="ct-leg-item off">⚪ 예약불가</span><span class="ct-leg-item live">◆ 카카오 실시간</span><span class="ct-leg-item me">🔵 내 위치</span>' +
     '<span class="ct-map-tip">연두 테두리 = 확인된 코트, ◆ = 카카오 실시간 검색 · 핀을 누르면 상세·길안내 · 지도를 움직이면 이 지역을 자동 검색 · 전체로 코트 ' + total + '곳 보기</span>';
   renderMap(items);
+  renderLiveList();
 }
 
 // ── 용품·스트링 탭 ─────────────────────────────────────────────────────────
@@ -1537,16 +1830,13 @@ function renderShopsPanel() {
   const items = activeItems();
   state.lastItems = items;
   const total = DATA.courts.filter(isShop).length;
-  const countEl = $("#ctShopCount");
-  if (countEl) countEl.textContent = "표시 " + items.length + "곳 / 전체 " + total + "곳" + (state.shops.sortNear && state.geo ? " · 가까운 순(" + state.geoLabel + ")" : "");
-  const listEl = $("#ctShopList");
-  if (listEl) listEl.innerHTML = items.length ? items.map(cardHTML).join("") : '<div class="ct-empty"><p>조건에 맞는 용품·스트링 샵이 없습니다</p><p class="ct-sub">검색어를 줄이거나 지역을 “전체”로 바꿔 보세요.</p></div>';
   const title = $("#ctMapTitle");
   if (title) title.textContent = "용품·스트링 샵 지도";
   const legend = $("#ctMapLegend");
   if (legend) legend.innerHTML = '<span class="ct-leg-item shop">🟠 용품·스트링(확인)</span><span class="ct-leg-item live">◆ 카카오 실시간</span><span class="ct-leg-item me">🔵 내 위치</span>' +
     '<span class="ct-map-tip">연두 테두리 = 확인된 샵, ◆ = 카카오 실시간 검색 · 핀을 누르면 상세·길안내 · 지도를 움직이면 이 지역을 자동 검색 · 전체로 용품·스트링 샵 ' + total + '곳 보기</span>';
   renderMap(items);
+  renderLiveList();
 }
 
 // 3.0: 오픈일·규정 독립 탭 제거 → 각 코트 상세 시트 안에 해당 예약처 규정을 붙인다
@@ -1905,7 +2195,7 @@ function lessonMatches(p) {
 }
 function renderCoachPanel() {
   renderCoach();
-  const items = lessonItems().filter(lessonMatches);
+  const items = lessonItems().filter(lessonMatches).filter(verifiedInRegion);
   state.lastItems = items;
   const title = $("#ctMapTitle");
   if (title) title.textContent = "레슨·아카데미 지도";
@@ -1913,6 +2203,7 @@ function renderCoachPanel() {
   if (legend) legend.innerHTML = '<span class="ct-leg-item lesson">🟣 레슨·아카데미(확인)</span><span class="ct-leg-item live-lesson">◆ 카카오 실시간 · 레슨</span><span class="ct-leg-item me">🔵 내 위치</span>' +
     '<span class="ct-map-tip">보라 테두리 = 확인된 레슨·아카데미, ◆ = 카카오 실시간 검색 · 지도를 움직이거나 지역 칩을 누르면 그 지역을 자동 검색 · 아래 목록에서 코치·아카데미 정보 보기</span>';
   renderMap(items);
+  renderLiveList();
 }
 function coachCardHTML(p) {
   const c = coachCourt(p);
@@ -1925,6 +2216,7 @@ function coachCardHTML(p) {
   h += '<div class="co-head"><span class="co-avatar" aria-hidden="true">' + avatar + '</span>' +
     '<div class="co-titles"><h3 class="co-name">' + esc(title) + '</h3><p class="co-sub">' + esc(sub) + '</p></div>' +
     '<span class="co-region">' + esc(REGION_NAME[p.region] || "") + '</span></div>';
+  if (lessonBookingLink(p)) h += '<div class="ct-badges"><span class="ct-badge book t1">예약 링크</span></div>';
   h += '<dl class="co-facts">';
   h += '<dt>' + (isCoach ? "소속" : "구분") + '</dt><dd>' + esc(isCoach ? p.academy + " · " + p.role : p.role) + '</dd>';
   h += '<dt>지역</dt><dd>' + esc((REGION_NAME[p.region] || "") + " · " + p.area) + '</dd>';
@@ -1959,11 +2251,7 @@ function renderCoach() {
     const s = state.coach;
     chipsEl.innerHTML = '<span class="ct-lbl">지역</span>' + REGIONS.map(([v, l]) => '<button type="button" class="ct-chip" data-sc="coach" data-g="region" data-v="' + v + '" aria-pressed="' + (s.region === v) + '">' + l + '</button>').join("");
   }
-  const filtered = COACH_LIST.filter(coachMatches);
-  const countEl = $("#coCount");
-  if (countEl) countEl.textContent = "코치·아카데미 " + filtered.length + "곳 / 전체 " + COACH_LIST.length + "곳 · 공개 자료 기준";
-  const listEl = $("#coList");
-  if (listEl) listEl.innerHTML = filtered.length ? filtered.map(coachCardHTML).join("") : '<div class="ct-empty"><p>조건에 맞는 코치·아카데미가 없습니다</p><p class="ct-sub">지역을 “전체”로 바꾸거나 검색어를 줄여 보세요. (공개 자료 확인된 곳만 등록됩니다)</p></div>';
+  // 2026-12-23: 목록(#coList)은 확인 레슨 + 카카오 실시간을 합친 renderLiveList가 그린다(예약 링크 우선 · 가까운 순).
 }
 function buildCoachShareText(p) {
   const isCoach = p.kind === "coach";
@@ -2219,8 +2507,14 @@ function applyGeo(lat, lng, kind, label, presetKey, accuracy) {
   state.presetKey = presetKey || null;
   state.sortNear = true;
   state.shops.sortNear = true;
+  // 다른 기준점의 실시간 결과가 잠시라도 섞여 보이지 않게 비우고 새 기준점에서 검색한다.
+  kk.liveByTab = { courts: [], coach: [], shops: [] };
+  kk.liveStatus = { courts: "", coach: "", shops: "" };
+  kk.liveStatus[state.tab] = "주변 검색 중…";
+  kk.liveSig = ""; kk.listSig = ""; kk.focusedSig = ""; kk.boundsSig = "";
   if (kk.status === "ready" && kk.map) kk.pendingFocus = true;
   render();
+  if (kk.status === "ready") scheduleAreaSearch({ force: true, debounce: 200 });
 }
 function clearGeo() {
   state.geo = null; state.geoKind = null; state.geoAcc = null; state.presetKey = null; state.geoLabel = "";
@@ -2231,6 +2525,10 @@ function clearGeo() {
   state.courts.q = "";
   const q = $("#ctQ");
   if (q && q.value) q.value = "";
+}
+function clearAllQueries() {
+  state.courts.q = ""; state.shops.q = ""; state.coach.q = "";
+  ["#ctRegionQ", "#ctQ", "#ctShopQ", "#coQ"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
 }
 function setGeoBusy(on) {
   const b = $("#ctMapGeoBtn");
@@ -2250,7 +2548,7 @@ function requestGeo(opts) {
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       setGeoBusy(false);
-      clearCourtQuery();
+      clearAllQueries();
       applyGeo(pos.coords.latitude, pos.coords.longitude, "gps", "내 위치", null, pos.coords.accuracy);
       geoMsg("현재 위치를 지도에 표시하고 가까운 순으로 정렬했습니다. 다시 누르면 위치를 새로 확인합니다.", "내 위치");
     },
@@ -2293,18 +2591,14 @@ function switchCtTab(name) {
   const isFind = isFindTab(name);   // 2026-12-23: 레슨 탭도 같은 카카오맵 + 실시간 검색을 쓴다
   const fb = $("#ctFindBody");
   if (fb) fb.classList.toggle("on", isFind);
-  const cb = $("#ctCourtsBody"), sb = $("#ctShopsBody"), kob = $("#ctCoachBody"), lb = $("#ctLiveBody");
+  const cb = $("#ctCourtsBody"), sb = $("#ctShopsBody"), kob = $("#ctCoachBody");
   if (cb) cb.hidden = name !== "courts";
   if (sb) sb.hidden = name !== "shops";
   if (kob) kob.hidden = name !== "coach";
-  // 2026-12-23: 레슨 탭은 카카오 실시간 레슨 결과를 확인된 코치·아카데미 목록보다 위(지도 바로 아래)에 둔다.
-  if (fb && lb && kob) {
-    if (name === "coach") fb.insertBefore(lb, kob); else fb.appendChild(lb);
-  }
   state.liveSelected = null;
   state.selected = null;
   if (isFind && DATA) {
-    // 탭마다 지도 핀·목록을 그 탭 전용으로 다시 그린다 + 현재(또는 점프한 지역) 화면을 실시간 검색
+    // 탭마다 지도 핀·목록(확인 + 카카오 실시간 합친 목록)을 그 탭 전용으로 다시 그린다 + 현재(또는 점프한 지역) 화면을 실시간 검색
     render();
     if (kk.status === "ready") scheduleAreaSearch({ force: true, debounce: 300 });
     if (kk.status === "idle") ensureKakao();
@@ -2352,11 +2646,11 @@ function bind() {
           renderJoin();
         } else if (sc === "coach") {
           state.coach[g] = v;
-          renderCoach();
+          render();
         } else if (sc === "shops") {
           if (g === "sortNear") {
             state.shops.sortNear = !state.shops.sortNear;
-            if (state.shops.sortNear && !state.geo) geoMsg("기준 위치(수원·동탄·용인)나 내 위치를 먼저 고르면 가까운 순으로 정렬돼요.");
+            if (state.shops.sortNear && !refCenter()) geoMsg("내 위치나 지역을 먼저 고르면 가까운 순으로 정렬돼요.");
           } else {
             state.shops[g] = v;
           }
@@ -2365,6 +2659,14 @@ function bind() {
           if (g === "sameDay") state.courts.sameDay = !state.courts.sameDay; else state.courts[g] = v;
           render();
         }
+      } else if (t.id === "ctSortBook") {
+        state.sortBook = !state.sortBook;
+        t.classList.toggle("on", state.sortBook);
+        t.setAttribute("aria-pressed", state.sortBook ? "true" : "false");
+        kk.listSig = "";
+        renderLiveList();
+      } else if (t.id === "ctRegionGo") {
+        runRegionSearch();
       } else if (t.dataset.liveOpen) {
         kakaoSelectLive(t.dataset.liveOpen, { scroll: false });
       } else if (t.dataset.quick) {
@@ -2467,12 +2769,12 @@ function bind() {
         kakaoRetry();
       } else if (t.id === "ctFit") {
         state.regionJump = null;
+        state.geo = null; state.geoKind = null; state.geoAcc = null; state.presetKey = null; state.geoLabel = "";
+        state.sortNear = false; state.shops.sortNear = false;
+        kk.focusedSig = ""; kk.listSig = ""; kk.boundsSig = "";
         renderRegionRow();
-        if (kk.status === "ready") {
-          kk.focusedSig = state.tab + "|local|" + (state.lastItems || []).map((c) => c.id).join(",");
-          kakaoFitAll(state.lastItems);
-          scheduleAreaSearch({ force: true, debounce: 500 });
-        }
+        render();
+        if (kk.status === "ready") scheduleAreaSearch({ force: true, debounce: 500 });
       } else if (t.id === "ctDetailClose") {
         closeDetail();
       } else if (t.getAttribute("role") === "tab" && t.id.indexOf("ctTab-") === 0) {
@@ -2527,6 +2829,25 @@ function bind() {
       const hub = findPlaceHub(val);
       if (hub) { applyGeo(hub.lat, hub.lng, "hub", hub.name + " 기준", null); return; }
       locateAndSearch(val);
+    });
+  }
+  // 2026-12-23: 지역 검색칸 — 칩과 같은 이름은 바로 이동(디바운스), 나머지는 Enter/검색 버튼으로 카카오 장소 검색
+  const rq = $("#ctRegionQ");
+  if (rq) {
+    let typeTimer = 0;
+    rq.addEventListener("input", () => {
+      clearTimeout(typeTimer);
+      const val = rq.value.trim();
+      if (!val) return;
+      typeTimer = setTimeout(() => {
+        const ex = resolveRegionQuery(val);
+        if (ex) jumpRegionTo(ex);
+      }, 500);
+    });
+    rq.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      runRegionSearch();
     });
   }
   const dp = $("#ctDatePick");
@@ -2624,6 +2945,7 @@ window.__courtsTest = {
   state: () => ({
     ready: state.ready, view: state.view || "swing", tab: state.tab, total: DATA ? DATA.courts.length : 0,
     filtered: state.lastItems ? state.lastItems.length : 0,
+    sortBook: state.sortBook,
     geo: state.geo, geoKind: state.geoKind, geoAcc: state.geoAcc, geoLabel: state.geoLabel, presetKey: state.presetKey, sortNear: state.sortNear,
     regionJump: state.regionJump ? Object.assign({}, state.regionJump) : null,
     selected: state.selected, liveSelected: state.liveSelected,
@@ -2710,9 +3032,32 @@ window.__courtsTest = {
       pins: vp.length, pinsVisible: vp.length, verifiedLessonPins: vl.length,
       livePins: lp.length, livePinsVisible: lp.length, liveLessonPins: ll.length,
       meVisible: !!(me && kk.me && kk.me.getMap && kk.me.getMap()),
-      liveCards: document.querySelectorAll("#ctLiveList .ct-live-card").length,
+      liveCards: document.querySelectorAll("#courtsView .ct-live-card").length,
+      cards: document.querySelectorAll("#courtsView #ctList > .ct-card, #courtsView #ctShopList > .ct-card, #courtsView #coList > .ct-card, #courtsView #coList > .co-card").length,
+      tierSeps: document.querySelectorAll("#courtsView .ct-tier-sep").length,
       regionChips: document.querySelectorAll("#ctRegionRow .ct-region-chip").length,
       sheetOpen: !!(document.getElementById("ctDetail") && !document.getElementById("ctDetail").hidden)
     };
-  }
+  },
+  // 2026-12-23: 지금 화면 목록의 순서 그대로(카드 이름·티어·거리·실시간 여부)를 돌려준다 — 지역 범위·정렬 검증용.
+  visibleList: () => {
+    const tab = state.tab;
+    const root = tab === "courts" ? "#ctList" : (tab === "shops" ? "#ctShopList" : "#coList");
+    const out = [];
+    let tier = "";
+    document.querySelectorAll(root + " > .ct-tier-sep, " + root + " > .ct-card, " + root + " > .co-card").forEach((el) => {
+      if (el.classList.contains("ct-tier-sep")) { tier = el.textContent.trim(); return; }
+      const nm = el.querySelector(".ct-card-title, .co-name");
+      const sub = el.querySelector(".ct-card-sub, .co-sub");
+      const dist = el.querySelector(".ct-badge.dist");
+      const book = el.querySelector(".ct-badge.book");
+      out.push({
+        live: !!el.dataset.liveId, name: nm ? nm.textContent.trim() : "", sub: sub ? sub.textContent.trim() : "",
+        dist: dist ? dist.textContent.trim() : "", distKm: dist && dist.dataset.dist ? Number(dist.dataset.dist) : null,
+        tier: tier, book: book ? book.textContent.trim() : ""
+      });
+    });
+    return out;
+  },
+  regionScope: () => $("#ctRegionScope") ? $("#ctRegionScope").textContent : ""
 };

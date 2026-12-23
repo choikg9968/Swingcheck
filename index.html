@@ -679,16 +679,7 @@
     <section class="ct-panel on" id="ctPanel-courts" role="tabpanel" aria-labelledby="ctTab-courts">
       <!-- 2.9: 장소 · 날짜 · 시간 · 날씨 1줄(모바일 컴팩트) 예약 바 -->
       <div class="ct-bookbar" id="ctBookBar" aria-label="코트 예약 조건">
-        <div class="ct-bb-line ct-bb-placeline">
-          <span class="ct-bb-label">📍 장소</span>
-          <div class="ct-bb-chips" id="ctBaseRow" role="group" aria-label="기준 위치">
-            <button type="button" class="ct-chip ct-base-chip ct-geo-btn" id="ctGeoBtn" aria-label="내 주변(GPS) 위치 찾기">내 주변(GPS)</button>
-            <button type="button" class="ct-chip ct-base-chip" data-base="suwon" aria-pressed="false">수원</button>
-            <button type="button" class="ct-chip ct-base-chip" data-base="dongtan" aria-pressed="false">화성·동탄</button>
-            <button type="button" class="ct-chip ct-base-chip" data-base="yongin" aria-pressed="false">용인</button>
-          </div>
-          <input type="search" id="ctQ" class="ct-bb-q" placeholder="도시·동네·코트명 (예: 부산 해운대, 서울 강남, 제주시)" autocomplete="off" aria-label="도시·동네·코트명 검색">
-        </div>
+        <!-- 2026-12-23: 장소 줄(기준 위치 칩 + 검색칸) 제거 — 지역은 지도 위 '지역 검색' 하나로 통일 -->
         <div class="ct-bb-line ct-bb-dateline">
           <div class="ct-bb-group" role="group" aria-label="날짜">
             <span class="ct-bb-label">📅 날짜</span>
@@ -737,18 +728,8 @@
     </section>
 
     <section class="ct-panel" id="ctPanel-shops" role="tabpanel" aria-labelledby="ctTab-shops">
+      <!-- 2026-12-23: 별도 검색칸·기준위치 줄 제거 — 지역 검색은 지도 위 공통 '지역 검색'으로 통일, 여기에는 확인 샵 필터만 -->
       <div class="ct-tools">
-        <div class="ct-search-row">
-          <input type="search" id="ctShopQ" placeholder="샵·도시·동네 (예: 부산 서면, 서울 강남, 제주시)" autocomplete="off" aria-label="용품·스트링 샵 검색">
-          <button type="button" class="ct-geo-btn" id="ctShopGeoBtn" aria-label="내 위치 찾기">내 위치 찾기</button>
-        </div>
-        <div class="ct-base-row" id="ctShopBaseRow" role="group" aria-label="기준 위치">
-          <span class="ct-lbl">기준 위치</span>
-          <button type="button" class="ct-chip ct-base-chip" data-base="suwon" aria-pressed="false">수원</button>
-          <button type="button" class="ct-chip ct-base-chip" data-base="dongtan" aria-pressed="false">동탄</button>
-          <button type="button" class="ct-chip ct-base-chip" data-base="yongin" aria-pressed="false">용인</button>
-          <span class="ct-base-note">위치 권한이 없어도 기준 위치를 고르면 그곳에서 가까운 순으로 정렬돼요</span>
-        </div>
         <div class="ct-chips" id="ctShopChips"></div>
         <p class="ct-geo-msg" id="ctShopGeoMsg" hidden></p>
       </div>
@@ -756,19 +737,23 @@
 
     <!-- 레슨(코치·아카데미) — 공개 자료 기준 확인분 + 전국 카카오 실시간 검색(지도는 코트·샵과 같은 카카오맵 하나) -->
     <section class="ct-panel" id="ctPanel-coach" role="tabpanel" aria-labelledby="ctTab-coach">
-      <p class="co-notice" id="coNotice">공개 자료(홈페이지·블로그·지도) 기준 확인분은 목록 아래에, 전국 레슨·아카데미는 지도와 카카오 실시간 검색으로 보여 드려요. 자격·경력·수강료 세부 조건은 전화/상담으로 확인해 주세요.</p>
+      <p class="co-notice" id="coNotice">공개 자료(홈페이지·블로그·지도) 기준 확인분과 전국 레슨·아카데미를 지도·카카오 실시간 검색으로 함께 보여 드려요. 자격·경력·수강료 세부 조건은 전화/상담으로 확인해 주세요.</p>
       <div class="ct-tools">
-        <div class="ct-search-row">
-          <input type="search" id="coQ" placeholder="레슨·아카데미·도시 (예: 부산 해운대, 서울 강남, 제주시)" autocomplete="off" aria-label="레슨·아카데미·도시 검색">
-        </div>
         <div class="ct-chips" id="coChips"></div>
       </div>
     </section>
 
-    <!-- 코트 / 레슨 / 샵 세그먼트가 함께 쓰는 지도 카드 + 각 탭 전용 목록 -->
+    <!-- 코트 / 레슨 / 샵 세그먼트가 함께 쓰는 지역 검색 + 지도 카드 + 각 탭 전용 목록 -->
     <div class="ct-panel on" id="ctFindBody">
-      <!-- 전국 지역 바로가기 (가로 스크롤 · 지도를 옮기고 그 지역을 현재 카테고리로 실시간 검색) -->
-      <div class="ct-region-row" id="ctRegionRow" role="group" aria-label="전국 지역 바로가기"></div>
+      <!-- 2026-12-23: 지역 검색 기준 통일 — 지역 검색칸 + 지역 칩이 지도 바로 위 단일 진입점 -->
+      <div class="ct-region-box" id="ctRegionBox">
+        <div class="ct-region-search">
+          <input type="search" id="ctRegionQ" placeholder="지역 검색 — 예: 광주, 광주 서구, 서울 강남, 부산 해운대" autocomplete="off" aria-label="지역 검색">
+          <button type="button" id="ctRegionGo">검색</button>
+        </div>
+        <div class="ct-region-row" id="ctRegionRow" role="group" aria-label="지역 바로가기"></div>
+        <p class="ct-region-scope" id="ctRegionScope" aria-live="polite"></p>
+      </div>
       <div class="ct-map-card" id="ctMapCard">
         <div class="ct-map-head">
           <h2 id="ctMapTitle">코트 지도</h2>
@@ -794,10 +779,16 @@
         <div class="ct-map-legend" id="ctMapLegend" aria-label="지도 범례"></div>
       </div>
 
+      <!-- 2026-12-23: 예약 가능 우선 정렬 토글(기본 켜짐) — 각 묶음 안은 기준 위치에서 가까운 순 -->
+      <div class="ct-sort-bar" id="ctSortBar">
+        <button type="button" class="ct-chip ct-sort-chip on" id="ctSortBook" aria-pressed="true">예약 가능 우선</button>
+        <span class="ct-sort-hint" id="ctSortHint">온라인 예약 → 확인 필요 → 예약불가 · 묶음 안 가까운 순</span>
+      </div>
+
       <div id="ctCourtsBody">
         <p class="ct-count" id="ctCount"></p>
         <div class="ct-list" id="ctList"></div>
-        <div class="ct-prompt-row">
+        <div class="ct-prompt-row" id="ctPromptRow">
           <a class="ct-prompt-link" href="prompt:수원·동탄·용인 코트 앱에 저장한 즐겨찾기 기준으로 오픈일 알림 맞춰 줘">즐겨찾기 기준 오픈일 알림 맞춰 달라고 하기</a>
         </div>
       </div>
@@ -808,14 +799,6 @@
       <div id="ctCoachBody" hidden>
         <p class="ct-count" id="coCount"></p>
         <div class="co-list" id="coList"></div>
-      </div>
-      <!-- 카카오 실시간 장소 검색 결과 (확인된 57곳·22곳·레슨 확인분과 중복 제거 후, 예약 정보 없음은 정직하게 표기) -->
-      <div id="ctLiveBody" class="ct-live-body" hidden>
-        <div class="ct-live-head">
-          <h3 id="ctLiveTitle">카카오 실시간 검색</h3>
-          <span class="ct-live-status" id="ctLiveStatus" role="status"></span>
-        </div>
-        <div class="ct-list" id="ctLiveList"></div>
       </div>
     </div>
 

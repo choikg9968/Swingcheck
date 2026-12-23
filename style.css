@@ -1687,3 +1687,34 @@ body.s3d-open{ overflow: hidden; }
 @media (prefers-color-scheme: dark){ .chip-btn.fb-btn{ color:#FDBA74; border-color:rgba(253,186,116,.36); background:rgba(251,146,60,.12); } }
 #courtsView .ct-card.kk-sel, .courts-scope .ct-card.kk-sel{ outline:2px solid #1B6B3A; outline-offset:2px; }
 @media (prefers-color-scheme: dark){ #courtsView .ct-card.kk-sel, .courts-scope .ct-card.kk-sel{ outline-color:#86efac; } }
+
+/* ── 2026-12-23: 지역 검색 기준 통일 — 지역 검색칸 · 지역 범위 표시 · 예약 가능 우선 정렬 ── */
+#courtsView .ct-region-box, .courts-scope .ct-region-box{ background:var(--cc); border-radius:20px; padding:10px 12px 8px; margin-bottom:12px; max-width:100%; box-sizing:border-box; }
+#courtsView .ct-region-search, .courts-scope .ct-region-search{ display:flex; gap:8px; align-items:center; min-width:0; }
+#courtsView .ct-region-search input, .courts-scope .ct-region-search input{ flex:1 1 auto; min-width:0; min-height:44px; border:0; border-radius:12px; background:var(--cf); padding:0 12px; font-size:14px; color:var(--ct); outline:none; appearance:none; }
+#courtsView .ct-region-search input::placeholder, .courts-scope .ct-region-search input::placeholder{ color:var(--cfa); font-size:12.5px; }
+#courtsView .ct-region-search input:focus, .courts-scope .ct-region-search input:focus{ box-shadow:0 0 0 2px var(--ck); }
+#courtsView .ct-region-search button, .courts-scope .ct-region-search button{ flex:0 0 auto; min-height:44px; padding:0 14px; border:0; border-radius:12px; background:#1B6B3A; color:#fff; font-size:13.5px; font-weight:800; white-space:nowrap; }
+#courtsView .ct-region-row, .courts-scope .ct-region-row{ margin-top:8px; padding:0 0 2px; }
+#courtsView .ct-region-scope, .courts-scope .ct-region-scope{ margin:6px 2px 0; font-size:12px; line-height:1.4; color:var(--cq); word-break:keep-all; }
+#courtsView .ct-sort-bar, .courts-scope .ct-sort-bar{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 2px 8px; }
+#courtsView .ct-sort-chip, .courts-scope .ct-sort-chip{ flex:0 0 auto; min-height:30px; height:30px; padding:0 12px; border:0; border-radius:999px; background:var(--cf); color:var(--cq); font-size:12px; font-weight:800; white-space:nowrap; line-height:1; }
+#courtsView .ct-sort-chip.on, .courts-scope .ct-sort-chip.on{ background:#1B6B3A; color:#fff; }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-sort-chip.on, .courts-scope .ct-sort-chip.on{ background:#4ADE80; color:#052E16; }
+  #courtsView .ct-region-search button, .courts-scope .ct-region-search button{ background:#166534; color:#F0FDF4; }
+}
+#courtsView .ct-sort-hint, .courts-scope .ct-sort-hint{ font-size:11.5px; line-height:1.35; color:var(--cq); min-width:0; flex:1 1 auto; }
+#courtsView .ct-tier-sep, .courts-scope .ct-tier-sep{ grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 4px 0; font-size:12.5px; font-weight:800; color:var(--cq); }
+#courtsView .ct-tier-sep.t1, .courts-scope .ct-tier-sep.t1{ color:#166534; }
+#courtsView .ct-tier-sep.t3, .courts-scope .ct-tier-sep.t3{ color:var(--cred); }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-tier-sep.t1, .courts-scope .ct-tier-sep.t1{ color:#86EFAC; }
+}
+#courtsView .ct-tier-sep .ct-tier-n, .courts-scope .ct-tier-sep .ct-tier-n{ font-weight:700; color:var(--cq); }
+#courtsView .ct-badge.book.t1, .courts-scope .ct-badge.book.t1{ background:#DCFCE7; color:#166534; font-weight:800; }
+#courtsView .ct-badge.book.t2, .courts-scope .ct-badge.book.t2{ background:#FEF3C7; color:#92400E; font-weight:800; }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-badge.book.t1, .courts-scope .ct-badge.book.t1{ background:rgba(34,197,94,.22); color:#86EFAC; }
+  #courtsView .ct-badge.book.t2, .courts-scope .ct-badge.book.t2{ background:rgba(245,158,11,.22); color:#FCD34D; }
+}
