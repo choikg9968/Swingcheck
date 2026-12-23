@@ -963,6 +963,7 @@ function liveCardHTML(l) {
     '<div class="ct-card-head"><div><h3 class="ct-card-title"><button type="button" class="ct-title-btn" data-live-open="' + esc(l.id) + '">' + esc(l.name) + '</button></h3>' +
     '<p class="ct-card-sub">' + esc(l.category || "카카오 장소") + '</p></div></div>' +
     '<div class="ct-badges"><span class="ct-badge live">' + esc(badge) + '</span>' +
+      (l.inRegion === false ? '<span class="ct-badge near">인근 지역</span>' : "") +
       '<span class="ct-badge book t2">' + esc(tier2Badge) + '</span>' +
       (d != null ? '<span class="ct-badge dist" data-dist="' + d.toFixed(3) + '">' + distText(d) + '</span>' : "") +
     '</div>' +
@@ -986,18 +987,29 @@ function tierLabel(tab, tier) {
   return tab === "shops" ? "방문·전화 확인 (카카오 실시간 포함)" : (tab === "coach" ? "상담·문의 확인 (카카오 실시간 포함)" : "예약·빈자리 확인 필요 (카카오 실시간 포함)");
 }
 function cmpDist(a, b) { return (a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist); }
-function currentListEntries() {
+function currentListEntries(rsec) {
   const tab = state.tab;
-  const ents = [];
-  (state.lastItems || []).forEach((c, i) => ents.push({ t: "v", c: c, tier: bookingTier(c), dist: courtDist(c), order: i }));
-  (kk.liveByTab[tab] || []).forEach((l, i) => ents.push({ t: "l", l: l, tier: 2, dist: liveDist(l), order: 1000 + i }));
+  const verified = [];
+  (state.lastItems || []).forEach((c, i) => verified.push({ t: "v", c: c, tier: bookingTier(c), dist: courtDist(c), order: i }));
+  const live = [];
+  (kk.liveByTab[tab] || []).forEach((l, i) => live.push({ t: "l", l: l, tier: 2, dist: liveDist(l), order: 1000 + i }));
   const distOn = distSortOn();
-  if (state.sortBook) {
-    ents.sort((a, b) => (a.tier - b.tier) || (distOn ? cmpDist(a, b) : 0) || (a.order - b.order));
-  } else if (distOn) {
-    ents.sort((a, b) => cmpDist(a, b) || (a.order - b.order));
+  const sortGroup = (arr) => {
+    if (state.sortBook) arr.sort((a, b) => (a.tier - b.tier) || (distOn ? cmpDist(a, b) : 0) || (a.order - b.order));
+    else if (distOn) arr.sort((a, b) => cmpDist(a, b) || (a.order - b.order));
+    return arr;
+  };
+  if (!rsec) {
+    const ents = sortGroup(verified.concat(live));
+    return { ents: ents, distOn: distOn, exactAll: ents, near: [], verifiedN: verified.length, exactLiveN: 0, nearN: 0 };
   }
-  return { ents: ents, distOn: distOn };
+  // 2026-12-23 지역 검색: 지역 내(확인 DB + 정확 일치 실시간)와 인근 지역(다른 시·군·구)을 나눠 담는다.
+  const exactLive = live.filter((e) => e.l.inRegion !== false);
+  const near = live.filter((e) => e.l.inRegion === false);
+  const exactAll = sortGroup(verified.concat(exactLive));
+  near.sort((a, b) => cmpDist(a, b) || (a.order - b.order));
+  return { ents: exactAll.concat(near), distOn: distOn, exactAll: exactAll, near: near,
+    verifiedN: verified.length, exactLiveN: exactLive.length, nearN: near.length };
 }
 function emptyListText(tab) {
   if (tab === "shops") return "이 지역에서 테니스 용품·스트링 샵을 찾지 못했어요";
@@ -1009,26 +1021,61 @@ function renderLiveList() {
   const tab = state.tab;
   const listEl = tab === "courts" ? $("#ctList") : (tab === "shops" ? $("#ctShopList") : $("#coList"));
   if (!listEl) return;
-  const res = currentListEntries();
+  const rsec = regionSectionInfo();
+  const res = currentListEntries(rsec);
   const ents = res.ents, distOn = res.distOn;
   const lbl = refLabel();
-  const isPending = (kk.liveStatus[tab] || "") === "주변 검색 중…";
-  const sig = tab + "|" + state.sortBook + "|" + ents.map((e) => (e.t === "v" ? e.c.id : e.l.id) + ":" + e.tier).join(",") + "|" + (distOn ? lbl : "") + "|" + (isPending ? 1 : 0) + "|" + (kk.status || "");
+  const stNow = kk.liveStatus[tab] || "";
+  const isPending = stNow === "주변 검색 중…" || (!!rsec && stNow === "" && !(kk.liveByTab[tab] || []).length);
+  const sig = tab + "|" + state.sortBook + "|" +
+    (rsec ? "R:" + rsec.label + ":" + res.verifiedN + ":" + res.exactLiveN + ":" + res.nearN + "|" : "") +
+    ents.map((e) => (e.t === "v" ? e.c.id : e.l.id) + ":" + e.tier + (rsec && e.t === "l" ? (e.l.inRegion === false ? "n" : "e") : "")).join(",") +
+    "|" + (distOn ? lbl : "") + "|" + (isPending ? 1 : 0) + "|" + (kk.status || "") + "|" + (rsec ? "" : stNow);
   if (kk.listSig !== sig) {
     let html = "";
-    let lastTier = -1;
-    ents.forEach((e) => {
-      if (state.sortBook && e.tier !== lastTier) {
-        lastTier = e.tier;
-        const n = ents.filter((x) => x.tier === e.tier).length;
-        html += '<div class="ct-tier-sep t' + e.tier + '"><span class="ct-tier-name">' + esc(tierLabel(tab, e.tier)) + '</span><span class="ct-tier-n">' + n + '곳</span></div>';
-      }
-      if (e.t === "v") html += tab === "coach" ? coachCardHTML(e.c) : cardHTML(e.c);
-      else html += liveCardHTML(e.l);
-    });
+    const sep = (cls, name, n) => '<div class="ct-tier-sep ' + cls + '"><span class="ct-tier-name">' + esc(name) + '</span>' + (n != null ? '<span class="ct-tier-n">' + n + '곳</span>' : "") + '</div>';
+    const cardOf = (e) => (e.t === "v" ? (tab === "coach" ? coachCardHTML(e.c) : cardHTML(e.c)) : liveCardHTML(e.l));
     if (!ents.length) {
       html = '<div class="ct-empty"><p>' + esc(isPending ? "이 지역 카카오 장소를 찾는 중…" : emptyListText(tab)) + '</p>' +
         '<p class="ct-sub">' + esc(isPending ? "잠시만 기다려 주세요." : "지역 칩을 누르거나 위 지역 검색에 다른 동네 이름을 넣어 보세요.") + '</p></div>';
+      if (rsec && !isPending) html = sep("ct-region-sep zero", rsec.label + " 내 검색 결과 0곳", null) + html;
+    } else if (rsec) {
+      // 1) 지역 내 — 맨 위. 지역명이 맞는 결과만(확인 DB + 정확 일치 실시간).
+      if (res.exactAll.length > 0) {
+        html += sep("ct-region-sep in-region", rsec.label + " 내 검색 결과", res.exactAll.length);
+        let lastTier = -1;
+        res.exactAll.forEach((e) => {
+          // 확인 DB가 섞인 지역(수원 등)은 기존 예약 가능 우선 구분선을 그대로 두고,
+          // 실시간 결과만 있는 지역은 지역 구분선 하나로 충분하다.
+          if (state.sortBook && e.tier !== lastTier && (res.verifiedN > 0 || e.tier !== 2)) {
+            lastTier = e.tier;
+            const n = res.exactAll.filter((x) => x.tier === e.tier).length;
+            html += sep("t" + e.tier, tierLabel(tab, e.tier), n);
+          }
+          html += cardOf(e);
+        });
+      } else if (!isPending) {
+        // 정확 일치 0곳 — 인근 결과가 있으면 그렇게, 없으면 0곳이라고 정직하게 적는다.
+        const msg = res.nearN > 0 ? (rsec.label + " 내 검색 결과 0곳 · 아래는 인근 지역 결과") : (rsec.label + " 내 검색 결과 0곳");
+        html += sep("ct-region-sep zero", msg, null);
+      }
+      // 2) 인근 지역 — 맨 아래 별도 묶음(순창을 검색했는데 담양이 순창인 척 섞이지 않게).
+      if (res.nearN > 0) {
+        html += sep("ct-region-sep near-region", "인근 지역 결과 (" + rsec.label + " 외)", res.nearN);
+        res.near.forEach((e) => { html += cardOf(e); });
+      } else if (isPending && res.exactAll.length === 0) {
+        html = '<div class="ct-empty"><p>이 지역 카카오 장소를 찾는 중…</p><p class="ct-sub">잠시만 기다려 주세요.</p></div>';
+      }
+    } else {
+      let lastTier = -1;
+      ents.forEach((e) => {
+        if (state.sortBook && e.tier !== lastTier) {
+          lastTier = e.tier;
+          const n = ents.filter((x) => x.tier === e.tier).length;
+          html += sep("t" + e.tier, tierLabel(tab, e.tier), n);
+        }
+        html += cardOf(e);
+      });
     }
     listEl.innerHTML = html;
     kk.listSig = sig;
@@ -1067,7 +1114,11 @@ function renderLiveList() {
   if (scope) {
     let s = "";
     if (state.regionJump) {
-      s = "지역: " + state.regionJump.label + " · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (liveTxt || "카카오 실시간 0곳"));
+      if (rsec) {
+        s = "지역: " + state.regionJump.label + " · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (rsec.label + " 내 " + res.exactLiveN + "곳 · 인근 지역 " + res.nearN + "곳"));
+      } else {
+        s = "지역: " + state.regionJump.label + " · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (liveTxt || "카카오 실시간 0곳"));
+      }
     } else if (state.geoKind === "gps") {
       s = "내 위치 주변 · 확인 DB " + vN + "곳 · " + (isPending ? "카카오 실시간 검색 중…" : (liveTxt || "카카오 실시간 0곳"));
     } else if (state.geoKind === "preset" || state.geoKind === "hub") {
@@ -1098,7 +1149,13 @@ function renderMapCount() {
   } else {
     const st = kk.liveStatus[state.tab] || "";
     if (st === "주변 검색 중…") parts.push(st);
-    else if (liveN > 0) parts.push("카카오 실시간 " + liveN + "곳");
+    else if (liveN > 0) {
+      if (regionSectionInfo()) {
+        const all = kk.liveByTab[state.tab] || [];
+        const ex = all.filter((l) => l.inRegion !== false).length;
+        parts.push("카카오 실시간 " + liveN + "곳(" + state.regionJump.label + " 내 " + ex + " · 인근 " + (liveN - ex) + ")");
+      } else parts.push("카카오 실시간 " + liveN + "곳");
+    }
     else if (st) parts.push(st);
     if (kk.status === "ready") parts.push("카카오맵");
     if (nearOn && refLabel()) parts.push("가까운 순(" + refLabel() + ")");
@@ -1140,7 +1197,9 @@ function renderKakaoLive() {
         o = { overlay: overlay, btn: btn };
         kk.liveOverlays.set(l.id, o);
       }
-      o.btn.className = "ct-pin kk-pin live" + (tab === "shops" ? " live-shop" : (tab === "coach" ? " live-lesson" : "")) + (l.id === sel ? " sel" : "");
+      o.btn.className = "ct-pin kk-pin live" + (tab === "shops" ? " live-shop" : (tab === "coach" ? " live-lesson" : "")) +
+        (l.inRegion === false ? " near" : (l.inRegion === true && state.regionJump ? " exact" : "")) +
+        (l.id === sel ? " sel" : "");
       o.btn.setAttribute("aria-pressed", l.id === sel ? "true" : "false");
     });
     kk.liveSig = sig;
@@ -1302,6 +1361,126 @@ function jumpRegion(key) {
   jumpRegionTo({ key: r.key, label: r.label, lat: r.lat, lng: r.lng, level: r.level });
 }
 
+// 2026-12-23: 지역 판정 — 검색어의 행정 토큰(시·도 / 시·군·구)이 장소 주소의 앞부분 행정구역과
+//  실제로 맞는지 본다. 도로명에 우연히 들어간 글자(예: '담양군 담양읍 순창로')는 맞지 않게
+//  주소의 앞 세 토큰(시·도, 시·군·구, 읍·면·동)만 본다.
+//  · '순창' → 순창군·순창읍이 맞고 담양군·곡성군은 인근
+//  · '광주' → 광주 5개 자치구만 맞고 '경기도 광주시'·'전남광주통합특별시 장성군'은 아니다
+const REGION_PROVINCE_ALIASES = {
+  서울: ["서울특별시", "서울"], 부산: ["부산광역시", "부산"], 대구: ["대구광역시", "대구"], 인천: ["인천광역시", "인천"],
+  대전: ["대전광역시", "대전"], 울산: ["울산광역시", "울산"], 세종: ["세종특별자치시", "세종시", "세종"],
+  경기: ["경기도", "경기"], 강원: ["강원특별자치도", "강원도", "강원"],
+  충북: ["충청북도", "충북"], 충남: ["충청남도", "충남"], 전북: ["전북특별자치도", "전라북도", "전북"],
+  전남: ["전라남도", "전남광주통합특별시", "전남"], 경북: ["경상북도", "경북"], 경남: ["경상남도", "경남"],
+  제주: ["제주특별자치도", "제주도", "제주"]
+};
+// 전남광주통합특별시 표기에서는 광주 5개 자치구만 광주다 — 장성·목포·순천 등은 '광주'가 아니다.
+const GWANGJU_METRO_DISTRICTS = ["동구", "서구", "남구", "북구", "광산구"];
+const REGION_ADMIN_SUFFIX = /(특별자치시|특별자치도|광역시|특별시|시|군|구|읍|면|동|가)$/;
+
+function regionProvinceKey(tok) {
+  const t = String(tok || "").trim();
+  if (!t) return "";
+  if (t === "광주" || t === "광주광역시") return "광주";
+  if (t === "전남광주통합특별시") return "전남광주";
+  for (const k of Object.keys(REGION_PROVINCE_ALIASES)) {
+    if (REGION_PROVINCE_ALIASES[k].indexOf(t) >= 0) return k;
+  }
+  return "";
+}
+function regionDistrictBase(tok) {
+  const t = String(tok || "").trim();
+  if (!t) return "";
+  return t.replace(REGION_ADMIN_SUFFIX, "");
+}
+function parseRegionTokens(label) {
+  const parts = String(label || "").trim().split(/\s+/).filter(Boolean);
+  const out = [];
+  parts.forEach((p) => {
+    const prov = regionProvinceKey(p);
+    if (prov) { out.push({ raw: p, kind: "province", key: prov }); return; }
+    const base = regionDistrictBase(p);
+    if (base) out.push({ raw: p, kind: "district", base: base });
+  });
+  return out;
+}
+// 카카오 주소 문자열 → 행정구역 앞 세 토큰만 (도로명·번지 제외)
+function addressAdminParts(addr) {
+  const toks = String(addr || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const prov = toks[0] || "";
+  const districts = [];
+  for (let i = 1; i < Math.min(toks.length, 4); i++) {
+    const t = toks[i];
+    if (i === 1) { if (t) districts.push(t); continue; }
+    if (REGION_ADMIN_SUFFIX.test(t) && t.length <= 6) districts.push(t);
+  }
+  return { prov: prov, districts: districts };
+}
+function tokenMatchesAdminParts(tk, parts) {
+  if (!tk || !parts || !parts.prov) return false;
+  const prov = parts.prov;
+  if (tk.kind === "province") {
+    if (tk.key === "광주") {
+      if (prov === "광주광역시") return true;
+      if (prov === "전남광주통합특별시") {
+        if (!parts.districts.length) return true;   // 광역시 자체(구 없음) 결과
+        return GWANGJU_METRO_DISTRICTS.indexOf(parts.districts[0]) >= 0;
+      }
+      return false;
+    }
+    if (tk.key === "전남광주") return prov === "전남광주통합특별시";
+    const al = REGION_PROVINCE_ALIASES[tk.key] || [];
+    return al.indexOf(prov) >= 0;
+  }
+  const base = tk.base;
+  if (!base) return false;
+  return parts.districts.some((d) => d === tk.raw || regionDistrictBase(d) === base);
+}
+function placeInRegionTokens(addressName, roadAddressName, placeName, tokens) {
+  if (!tokens || !tokens.length) return true;
+  const list = [addressAdminParts(addressName), addressAdminParts(roadAddressName)];
+  let hasAddr = false;
+  for (const parts of list) {
+    if (!parts.prov) continue;
+    hasAddr = true;
+    if (tokens.every((tk) => tokenMatchesAdminParts(tk, parts))) return true;
+  }
+  // 주소가 전혀 없는 장소만 이름으로 본다 — 주소가 다른 지역이면 이름이 같아도 인근으로 둔다.
+  if (!hasAddr && placeName) {
+    const last = tokens.filter((t) => t.kind === "district").pop();
+    if (last && String(placeName).indexOf(last.base) >= 0) return true;
+  }
+  return false;
+}
+function geoComponentsOf(addr) {
+  const a = addr || {};
+  const districts = [];
+  [a.region_2depth_name, a.region_3depth_name].forEach((nm) => {
+    String(nm || "").split(/\s+/).forEach((w) => { if (w) districts.push(w); });
+  });
+  return { prov: a.region_1depth_name || "", districts: districts };
+}
+// 검색어 토큰 중 지오코더 결과의 행정구역과 실제로 맞는 것만 남긴다.
+// (예: '해운대 해수욕장' → '해수욕장'은 행정구역이 아니라 버리고 '해운대'만 남긴다)
+function tokensFromGeocoder(query, comp) {
+  const toks = parseRegionTokens(query);
+  if (!comp || !comp.prov) return toks;
+  return toks.filter((tk) => tokenMatchesAdminParts(tk, comp));
+}
+function regionSectionInfo() {
+  const r = state.regionJump;
+  if (!r || r.key === "all" || r.hub) return null;
+  const tokens = Array.isArray(r.tokens) ? r.tokens : parseRegionTokens(r.label);
+  if (!tokens || !tokens.length) return null;
+  return { label: String(r.label || ""), tokens: tokens };
+}
+function regionSearchMode() {
+  const sec = regionSectionInfo();
+  const r = state.regionJump;
+  if (!sec || !r || r.lat == null || r.lng == null) return null;
+  return { label: sec.label, tokens: sec.tokens, lat: r.lat, lng: r.lng };
+}
+
 // 2026-12-23: 지역 검색어 해석 — 칩과 같은 이름(광주, 서울…)이나 내장 거점(영통역 등)은 바로 점프,
 //  나머지(광주 서구, 서울 강남, 부산 해운대…)는 카카오 장소 검색으로 중심을 찾는다.
 function resolveRegionQuery(q) {
@@ -1313,14 +1492,17 @@ function resolveRegionQuery(q) {
     if (n === r.label.replace(/\s+/g, "")) return { key: r.key, label: r.label, lat: r.lat, lng: r.lng, level: r.level };
   }
   const hub = findPlaceHub(raw);
-  if (hub) return { key: "q", label: hub.name, lat: hub.lat, lng: hub.lng, level: 6 };
+  if (hub) return { key: "q", label: hub.name, lat: hub.lat, lng: hub.lng, level: 6, hub: true };
   return null;
 }
 function fallbackRegionFromLabel(q) {
   const n = String(q || "").replace(/\s+/g, "");
   for (const r of REGION_JUMPS) {
     if (r.gps || r.key === "all") continue;
-    if (n.indexOf(r.label.replace(/\s+/g, "")) === 0) return { key: "q", label: String(q).trim(), lat: r.lat, lng: r.lng, level: 7 };
+    if (n.indexOf(r.label.replace(/\s+/g, "")) === 0) {
+      const label = String(q).trim();
+      return { key: "q", label: label, lat: r.lat, lng: r.lng, level: 7, tokens: parseRegionTokens(label) };
+    }
   }
   return null;
 }
@@ -1350,26 +1532,64 @@ function locateAndSearch(q, opts) {
     return true;
   }
   const seq = ++locateSeq;
-  try {
-    kk.places.keywordSearch(query, (data, status) => {
-      if (seq !== locateSeq) return;
-      if (status === "OK" && Array.isArray(data) && data.length) {
-        const p = data[0];
-        const lat = Number(p.y), lng = Number(p.x);
-        if (isFinite(lat) && isFinite(lng)) {
-          jumpRegionTo({ key: "q", label: query, lat: lat, lng: lng, level: o.level || 7, fromQuery: true });
-          return;
+  const level = o.level || 7;
+  const viaKeyword = (tokens) => {
+    try {
+      kk.places.keywordSearch(query, (data, status) => {
+        if (seq !== locateSeq) return;
+        if (status === "OK" && Array.isArray(data) && data.length) {
+          const p = data[0];
+          const lat = Number(p.y), lng = Number(p.x);
+          if (isFinite(lat) && isFinite(lng)) {
+            jumpRegionTo({ key: "q", label: query, lat: lat, lng: lng, level: level, fromQuery: true, tokens: tokens || [] });
+            return;
+          }
         }
-      }
-      const fb = fallbackRegionFromLabel(query);
-      if (fb) jumpRegionTo(fb);
-      else showToast("'" + query + "' 지역을 찾지 못했어요 · 지역 이름으로 검색해 보세요");
-    }, { size: 1 });
-  } catch (e) { return false; }
+        const fb = fallbackRegionFromLabel(query);
+        if (fb) jumpRegionTo(fb);
+        else showToast("'" + query + "' 지역을 찾지 못했어요 · 지역 이름으로 검색해 보세요");
+      }, { size: 1 });
+    } catch (e) { /* ignore */ }
+  };
+  // 1) 행정구역 검색은 Geocoder.addressSearch 우선 — '순창'이면 산(강천산)이 아니라 순창군 중심으로.
+  //    실측 services.js 1.1.5 에 kakao.maps.services.Geocoder 있음(없으면 키워드 검색으로 폴백).
+  const S = window.kakao && kakao.maps && kakao.maps.services;
+  if (S && typeof S.Geocoder === "function") {
+    try {
+      new S.Geocoder().addressSearch(query, (res, status) => {
+        if (seq !== locateSeq) return;
+        if (status === "OK" && Array.isArray(res) && res.length) {
+          let best = null, bestScore = 0, bestTokens = [];
+          res.forEach((r) => {
+            const comp = geoComponentsOf(r.address);
+            const toks = tokensFromGeocoder(query, comp);
+            if (!toks.length) return;
+            const score = toks.length + (r.address_type === "REGION" ? 0.5 : 0);
+            if (score > bestScore) { best = r; bestScore = score; bestTokens = toks; }
+          });
+          if (best) {
+            const lat = Number(best.y), lng = Number(best.x);
+            if (isFinite(lat) && isFinite(lng)) {
+              jumpRegionTo({ key: "q", label: query, lat: lat, lng: lng, level: level, fromQuery: true,
+                tokens: bestTokens, admin: best.address_name || "" });
+              return;
+            }
+          }
+        }
+        viaKeyword([]);
+      }, { size: 5 });
+    } catch (e) { viaKeyword([]); }
+    return true;
+  }
+  viaKeyword([]);
   return true;
 }
 
 function jumpRegionTo(r) {
+  // 칩·검색어에서 온 지역도 판정 토큰을 붙여 둔다(없을 때만 계산 — 지오코더가 고른 토큰은 그대로 둔다).
+  if (r && r.key !== "all" && !r.hub && !Array.isArray(r.tokens)) {
+    r = Object.assign({}, r, { tokens: parseRegionTokens(r.label) });
+  }
   state.regionJump = r;
   state.selected = null; state.liveSelected = null;
   // 지역을 옮기면 기존 기준 위치(프리셋·GPS) 정렬은 해제한다 — 다른 시·도에서 '가까운 순'이 섞이지 않게.
@@ -1431,7 +1651,8 @@ function mapViewSig() {
     const c = kk.map.getCenter();
     const lat = c.getLat(), lng = c.getLng();
     const lv = typeof kk.map.getLevel === "function" ? kk.map.getLevel() : 0;
-    return [state.tab, Math.round(lat * 400) / 400, Math.round(lng * 400) / 400, lv].join("|");
+    const reg = state.regionJump ? (state.regionJump.key + ":" + state.regionJump.label) : "";
+    return [state.tab, Math.round(lat * 400) / 400, Math.round(lng * 400) / 400, lv, reg].join("|");
   } catch (e) { return state.tab + "|0|0|0"; }
 }
 
@@ -1490,6 +1711,35 @@ function isTennisPlace(p, tab) {
   return catHit;
 }
 
+// 2026-12-23: 지역 직접 검색 — '순창 테니스장'처럼 지역명을 붙인 질의를 지도 시야와 무관하게 보내고,
+//  주소의 행정구역이 정확히 그 지역인 결과(지역 내)와 아니면서 가까운 결과(인근 지역)를 나눠 담는다.
+//  정확 일치가 적을 때만(또는 '이 지역 검색'을 누르거나 지도를 옮겼을 때만) 인근 지역을 보충 질의한다.
+const LIVE_NEAR_MIN_EXACT = 5;
+function isPannedFromRegion(r) {
+  if (!r || r.lat == null || kk.status !== "ready" || !kk.map) return false;
+  try {
+    const c = kk.map.getCenter();
+    if (!c || typeof c.getLat !== "function") return false;
+    return haversine(r.lat, r.lng, c.getLat(), c.getLng()) > 2;
+  } catch (e) { return false; }
+}
+function countRegionExact(collected, tab, regionMode) {
+  const seen = new Set();
+  let n = 0;
+  collected.forEach((p) => {
+    const lat = Number(p.y), lng = Number(p.x);
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    if (!isTennisPlace(p, tab)) return;
+    const pid = String(p.id || (lat.toFixed(5) + "," + lng.toFixed(5)));
+    if (seen.has(pid)) return;
+    seen.add(pid);
+    if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) return;
+    if (!placeInRegionTokens(p.address_name, p.road_address_name, p.place_name, regionMode.tokens)) return;
+    n++;
+  });
+  return n;
+}
+
 function runAreaSearch(opts) {
   const o = opts || {};
   if (kk.status !== "ready" || !kk.map || !kk.places) return;
@@ -1520,8 +1770,8 @@ function runAreaSearch(opts) {
   renderMapCount();
 
   const keywords = LIVE_KEYWORDS[tab].slice();
+  const regionMode = regionSearchMode();
   const collected = [];
-  let pending = keywords.length;
   let finished = false;
   let hadError = false;
 
@@ -1550,6 +1800,7 @@ function runAreaSearch(opts) {
         if (nname && seenNames.has(nname + "|" + Math.round(lat * 200) + "," + Math.round(lng * 200))) return;
         if (nname) seenNames.add(nname + "|" + Math.round(lat * 200) + "," + Math.round(lng * 200));
         if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) { dupN++; return; }
+        const inRegion = regionMode ? placeInRegionTokens(p.address_name, p.road_address_name, p.place_name, regionMode.tokens) : true;
         cleaned.push({
           id: "live-" + pid, pid: pid, tab: tab,
           name: p.place_name || "이름 없음",
@@ -1558,9 +1809,18 @@ function runAreaSearch(opts) {
           phone: p.phone || "",
           place_url: p.place_url || "",
           lat: lat, lng: lng,
-          distance: (p.distance != null && p.distance !== "" && isFinite(Number(p.distance))) ? Number(p.distance) : null
+          distance: (p.distance != null && p.distance !== "" && isFinite(Number(p.distance))) ? Number(p.distance) : null,
+          inRegion: inRegion
         });
       });
+      if (regionMode) {
+        // 정확 일치를 맨 위로, 각 묶음 안은 지역 중심에서 가까운 순
+        const rcLat = regionMode.lat, rcLng = regionMode.lng;
+        cleaned.sort((a, b) => {
+          if (a.inRegion !== b.inRegion) return a.inRegion ? -1 : 1;
+          return haversine(rcLat, rcLng, a.lat, a.lng) - haversine(rcLat, rcLng, b.lat, b.lng);
+        });
+      }
       kk.liveByTab[tab] = cleaned;
       kk.liveStatus[tab] = cleaned.length ? ("검색 " + cleaned.length + "곳")
         : (hadError ? "카카오 검색을 불러오지 못했어요"
@@ -1577,36 +1837,66 @@ function runAreaSearch(opts) {
       scheduleAreaSearch({ force: !!p.force, debounce: 80 });
     }
   };
-  const safety = setTimeout(() => { finish(); }, 9000);
-  const doneOne = () => { pending--; if (pending <= 0) finish(); };
+  const safety = setTimeout(() => { finish(); }, regionMode ? 12000 : 9000);
 
   const sortBy = (window.kakao.maps.services && kakao.maps.services.SortBy && kakao.maps.services.SortBy.DISTANCE) || null;
-  keywords.forEach((kw) => {
-    let pages = 0;
-    const onResult = (data, status, pagination) => {
-      // 실측 services.js(1.1.5): 실패는 onResult("ERROR", null, null) 로 온다(첫 인자가 "ERROR").
-      if (data === "ERROR" || status === "ERROR") hadError = true;
-      if (status === "OK" && Array.isArray(data)) {
-        data.forEach((p) => collected.push(p));
-        // 코트 검색은 다음 페이지까지 받아 최대 30곳, 샵 검색은 키워드 2개 × 1페이지(15+15)
-        const wantNext = tab === "courts" && pages < 1 && pagination && pagination.hasNextPage && collected.length < LIVE_MAX;
-        if (wantNext) {
-          pages++;
-          try { pagination.nextPage(); return; } catch (e) { /* 아래 doneOne */ }
+  const ctr = kk.map.getCenter();
+  const hasCtr = ctr && typeof ctr.getLat === "function" && typeof ctr.getLng === "function";
+
+  const doRequests = (reqs, onAllDone) => {
+    let pending = reqs.length;
+    if (!pending) { onAllDone(); return; }
+    const doneOne = () => { pending--; if (pending <= 0) onAllDone(); };
+    reqs.forEach((req) => {
+      let pages = 0;
+      const onResult = (data, status, pagination) => {
+        // 실측 services.js(1.1.5): 실패는 onResult("ERROR", null, null) 로 온다(첫 인자가 "ERROR").
+        if (data === "ERROR" || status === "ERROR") hadError = true;
+        if (status === "OK" && Array.isArray(data)) {
+          data.forEach((p) => collected.push(p));
+          // 코트 검색은 다음 페이지까지 받아 최대 30곳, 샵 검색은 키워드 2개 × 1페이지(15+15)
+          const wantNext = req.allowPaging && pages < 1 && pagination && pagination.hasNextPage && collected.length < LIVE_MAX;
+          if (wantNext) {
+            pages++;
+            try { pagination.nextPage(); return; } catch (e) { /* 아래 doneOne */ }
+          }
         }
-      }
-      doneOne();
-    };
-    const options = { useMapBounds: true, size: LIVE_PAGE_SIZE };
-    // 실측 Kakao Local API: sort=distance 는 x,y(기준 좌표)가 없으면 400 "Required Parameter (x, y)".
-    // 지도 중심을 기준 좌표(location)로 함께 넘겨 현재 화면 bounds 안에서 가까운 순으로 받는다.
-    const ctr = kk.map.getCenter();
-    if (ctr && typeof ctr.getLat === "function" && typeof ctr.getLng === "function") options.location = ctr;
-    if (sortBy) options.sort = sortBy;
-    try {
-      kk.places.keywordSearch(kw, onResult, options);
-    } catch (e) { doneOne(); }
-  });
+        doneOne();
+      };
+      try {
+        kk.places.keywordSearch(req.q, onResult, req.options);
+      } catch (e) { doneOne(); }
+    });
+  };
+
+  if (regionMode) {
+    // 1) 지역명을 붙인 직접 질의 — 지도 시야·축척과 무관하게 지역 안의 장소를 모두 받는다.
+    const pref = regionMode.label;
+    const reqs = keywords.map((kw) => ({
+      q: pref + " " + kw, allowPaging: tab === "courts",
+      options: { size: LIVE_PAGE_SIZE }
+    }));
+    doRequests(reqs, () => {
+      if (finished) return;
+      // 2) 인근 지역 보충 — 정확 일치가 적거나, '이 지역 검색'을 눌렀거나, 지도를 멀리 옮겼을 때만.
+      const exactN = countRegionExact(collected, tab, regionMode);
+      const needNear = exactN < LIVE_NEAR_MIN_EXACT || !!o.force || isPannedFromRegion(state.regionJump);
+      if (!needNear) { finish(); return; }
+      const nearOpts = { size: LIVE_PAGE_SIZE };
+      // 실측 Kakao Local API: sort=distance 는 x,y(기준 좌표)가 없으면 400 "Required Parameter (x, y)".
+      if (hasCtr) nearOpts.location = ctr;
+      else nearOpts.location = new kakao.maps.LatLng(regionMode.lat, regionMode.lng);
+      if (sortBy) nearOpts.sort = sortBy;
+      doRequests(keywords.map((kw) => ({ q: kw, allowPaging: false, options: nearOpts })), finish);
+    });
+    return;
+  }
+
+  // 기존: 현재 지도 시야(bounds) 안에서 가까운 순 — 지도 중심을 기준 좌표(location)로 함께 넘긴다.
+  const options = { useMapBounds: true, size: LIVE_PAGE_SIZE };
+  if (hasCtr) options.location = ctr;
+  if (sortBy) options.sort = sortBy;
+  doRequests(keywords.map((kw) => ({ q: kw, allowPaging: tab === "courts", options: options })), finish);
 }
 
 // ── 카드·목록 ─────────────────────────────────────────────────────────────
@@ -3066,5 +3356,9 @@ window.__courtsTest = {
     });
     return out;
   },
-  regionScope: () => $("#ctRegionScope") ? $("#ctRegionScope").textContent : ""
+  regionScope: () => $("#ctRegionScope") ? $("#ctRegionScope").textContent : "",
+  // 2026-12-23: 지역 판정 검증용 훅 — 검색어 토큰이 주소의 행정구역과 맞는지.
+  regionCheck: (label, addr, road) => placeInRegionTokens(addr, road || "", "", parseRegionTokens(label)),
+  geoTokens: (q, comp) => tokensFromGeocoder(q, comp),
+  regionInfo: () => { const s = regionSectionInfo(); return s ? { label: s.label, tokens: s.tokens.map((t) => Object.assign({}, t)) } : null; }
 };
