@@ -3,14 +3,14 @@ import { STANDARD, METRIC_INFO, STD_BADGE, STD_LIMIT,
   loadMeasuredMotion, measuredLoaded, motionSourceOf, motionMeta, badgeOf, limitOf, attributionOf, STD_CREDIT } from "./standard.js";
 import { measure, evaluate, lessonFor, fmtVal, fmtValue, fmtRange } from "./core.js";
 import { analyzePhases, phaseIdxOf, phaseLabel } from "./phases.js";
-import { loadModel, extractFrames, probeVideo } from "./pose.js";
+import { loadModel, extractFrames, probeVideo, adaptiveFpsFor, MAX_ANALYSIS_DUR } from "./pose.js";
 import { createPlayer } from "./player.js";
 import { readPref, writePref, readSess, writeSess, listRecords, saveRecord, updateRecord, clearRecords, saveLastError } from "./store.js";
 import { smoothFrames } from "./smooth.js";
 import { phaseOfMetric, rowsByPhase, flagCount, sayFor, signNote, valueLine } from "./metricphase.js";
 
 const $ = id => document.getElementById(id);
-const MAX_DUR = 10.05;
+const MAX_DUR = MAX_ANALYSIS_DUR;   // 2026-12-23: 10초 상한 제거 — 4분까지(길이에 따라 적응 fps + 다중동작 자동 추출)
 const DETECT_OK = 0.7;   // 이 아래면 촬영 안내를 띄운다
 const DETECT_MIN = 0.5;  // 이 아래면 분석을 멈춘다(자세를 만들어 내지 않는다)
 let player = null;
@@ -21,19 +21,36 @@ const state = {
   frames: null, rawFrames: null, W: 0, H: 0, fps: 15, duration: 0, model: "lite",
   analysis: null, report: null, values: null,
   impactOverride: null, recordKey: null,
-  detection: null, candidates: [], candidate: 0, candScores: {},
+  detection: null, candidates: [], candidate: 0, candScores: {}, candWins: {},
+  coarseFps: 0, refined: null, autoAnalyzed: 0,
   precise: false, busy: false,
   stdCache: {}
 };
 
-// ---- 정밀 모드(30fps·풀 모델) 예상 소요 ----
+// 2026-12-23: 다중동작 자동 분석 — 모든 후보의 점수·구간(시작~임팩트~끝)을 한 번에 계산한다.
+function autoAnalyzeEach() {
+  const out = {}, wins = {};
+  const list = state.candidates || [];
+  for (let k = 0; k < list.length; k++) {
+    const s = scoreCandidate(k);
+    if (s) { out[k] = s; if (s.win) wins[k] = s.win; }
+  }
+  state.candScores = out;
+  state.candWins = wins;
+  state.autoAnalyzed = Object.keys(out).length;
+  return { scores: out, wins: wins };
+}
+
+// ---- 정밀 모드(풀 모델·적응 fps) 예상 소요 ----
 function preciseEstimate(dur) {
   const d = dur > 0 ? dur : 10;
-  const frames = Math.max(2, Math.floor(d * 30));
+  const fullFps = adaptiveFpsFor(d, true), liteFps = adaptiveFpsFor(d, false);
+  const frames = Math.max(2, Math.floor(d * fullFps));
   const base = frames * 0.34; // 프레임당 대략 0.34초(풀 모델, 실측 0.31 + 모델 로드)
   const lo = Math.max(10, base * 0.6), hi = Math.max(20, base * 1.6);
   const fmt = s => s >= 90 ? Math.round(s / 60) + "분" : Math.max(5, Math.round(s / 5) * 5) + "초";
-  return { frames: frames, lo: lo, hi: hi, text: "정밀 모드: 30fps로 " + frames + "프레임 · 예상 " + fmt(lo) + "~" + fmt(hi) };
+  return { frames: frames, liteFps: liteFps, fullFps: fullFps, lo: lo, hi: hi,
+    text: "정밀 모드: " + fullFps + "fps로 " + frames + "프레임 · 예상 " + fmt(lo) + "~" + fmt(hi) + " (일반 모드는 " + liteFps + "fps로 먼저 훑고 긴 영상은 동작 주변만 정밀 재샘플)" };
 }
 function syncPreciseUI() {
   const box = $("preciseEst"), t = $("preciseToggle");
@@ -112,7 +129,8 @@ function invalidateAnalysis() {
   state.frames = null; state.rawFrames = null;
   state.analysis = null; state.report = null; state.values = null;
   state.impactOverride = null; state.recordKey = null; state.detection = null;
-  state.candidates = []; state.candidate = 0; state.candScores = {};
+  state.candidates = []; state.candidate = 0; state.candScores = {}; state.candWins = {};
+  state.coarseFps = 0; state.refined = null; state.autoAnalyzed = 0;
   state.duration = 0; state.fps = 15; state.model = "lite";
   if (player) player.reset();
   $("resultSection").hidden = true;
@@ -138,6 +156,7 @@ function selectStroke(s) {
     state.impactOverride = null;
     state.candScores = {};
     if (recomputeAll({ candidate: null })) {
+      if ((state.candidates || []).length > 1) autoAnalyzeEach();
       state.recordKey = saveRecord(makeRecord());
       $("resultSection").hidden = false;
       renderAll(false); renderHistory();
@@ -163,21 +182,22 @@ async function onFilePicked() {
     const info = await probeVideo(file);
     if (seq !== probeSeq) { try { URL.revokeObjectURL(info.url); } catch (e) {} return; }
     if (info.duration > MAX_DUR) {
-      $("fileMsg").textContent = "영상이 " + info.duration.toFixed(1) + "초예요. 10초 이내 영상만 분석할 수 있어요. 영상을 잘라서 다시 올려 주세요.";
+      $("fileMsg").textContent = "영상이 " + info.duration.toFixed(0) + "초예요. " + Math.round(MAX_DUR / 60) + "분 이내 영상만 분석할 수 있어요. 나눠서 올려 주세요.";
       $("fileMsg").className = "msg bad";
-      $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "10초 이내 영상으로 다시 골라 주세요";
+      $("fileText").textContent = "영상 선택"; $("fileSub").textContent = Math.round(MAX_DUR / 60) + "분 이내 영상으로 다시 골라 주세요";
       state.file = null; state.video = null; $("runBtn").disabled = true;
       return;
     }
     if (!(info.duration > 0.3)) {
-      $("fileMsg").textContent = "영상이 너무 짧아요. 스윙이 들어간 1~10초 영상을 올려 주세요.";
+      $("fileMsg").textContent = "영상이 너무 짧아요. 스윙이 들어간 영상(0.5초 이상)을 올려 주세요.";
       $("fileMsg").className = "msg bad";
       $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "다시 골라 주세요";
       return;
     }
     state.file = file; state.video = info;
+    const liteFps = adaptiveFpsFor(info.duration, false);
     $("fileText").textContent = file.name && file.name.length > 26 ? file.name.slice(0, 24) + "…" : (file.name || "선택한 영상");
-    $("fileSub").textContent = info.duration.toFixed(1) + "초 · " + (info.width || "?") + "×" + (info.height || "?");
+    $("fileSub").textContent = info.duration.toFixed(1) + "초 · " + (info.width || "?") + "×" + (info.height || "?") + " · 적응 " + liteFps + "fps" + (info.duration > 10 ? " · 다중 동작 자동 추출" : "");
     $("runBtn").disabled = false;
     syncPreciseUI();
   } catch (e) {
@@ -250,18 +270,21 @@ async function runAnalysis() {
   try {
     if (!modelOk) throw new Error("모델이 준비되지 않았습니다.");
     setProgress(0.05, tag + "영상 프레임을 분석하는 중…");
-    const res = await extractFrames(state.file, precise ? 30 : null, (i, n) => {
+    const res = await extractFrames(state.file, null, (i, n) => {
       setProgress(0.05 + 0.95 * i / n, tag + "프레임 분석 중 " + Math.round(i / n * 100) + "% (" + i + "/" + n + ") · 기기에 따라 30초~몇 분 걸릴 수 있어요");
-    }, null, { model: precise ? "full" : "lite" });
+    }, null, { model: precise ? "full" : "lite", hand: state.hand, stroke: state.stroke, refine: true });
     // 좌표 지터를 줄인 프레임으로 검출·측정한다(원본은 보관: 지터 비교·진단용)
     state.rawFrames = res.frames;
     state.frames = smoothFrames(res.frames);
     state.W = res.W; state.H = res.H; state.fps = res.fps; state.duration = res.duration; state.model = res.model;
-    state.impactOverride = null; state.candidate = 0; state.candScores = {};
+    state.coarseFps = res.coarseFps || res.fps; state.refined = res.refined || null;
+    state.impactOverride = null; state.candidate = 0; state.candScores = {}; state.candWins = {}; state.autoAnalyzed = 0;
     clearProgress();
     $("errorCard").hidden = true;
     const ok = recomputeAll({ candidate: null });
     if (ok) {
+      // 2026-12-23: 동작이 여러 개면 전부 자동으로 점수·구간(시작~임팩트~끝)을 계산해 번호 전환 바에 채운다.
+      if ((state.candidates || []).length > 1) autoAnalyzeEach();
       state.recordKey = saveRecord(makeRecord());
       $("resultSection").hidden = false;
       renderAll(false);
@@ -307,12 +330,13 @@ function recomputeAll(opts) {
   return true;
 }
 
-// 후보 하나의 점수만 따로 계산한다("각각 분석")
+// 후보 하나의 점수만 따로 계산한다("각각 분석"·자동 전체 분석)
 function scoreCandidate(k) {
   const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke, null, { candidate: k });
   if (!a || a.error || a.blocked || !a.phases) return null;
   const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand));
-  return { score: rep.score, grade: rep.grade, t: a.tImpact, imp: a.imp };
+  return { score: rep.score, grade: rep.grade, t: a.tImpact, imp: a.imp,
+    win: { t0: a.phases[0].t, tImpact: a.tImpact, t1: a.phases[6].t, imp: a.imp, impAuto: a.impAuto } };
 }
 
 function makeRecord() {
@@ -527,7 +551,14 @@ function syncRefVideo() {
   }
 }
 
-// ---- 스윙 후보 목록 ----
+// ---- 스윙 후보 / 번호 붙은 동작 전환 바 ----
+// 2026-12-23: 10초+ 다중동작 — 영상에서 찾은 모든 동작을 자동 분석하고, 번호를 누르면 그 동작으로
+//  영상 구간(타임라인)·지표·3D 동기 비교가 즉시 바뀐다. 예: “1. 0:02~0:04”, “2. 0:06~0:08”.
+function fmtMMSS(t) {
+  const s = Math.max(0, Number(t) || 0);
+  const m = Math.floor(s / 60), r = Math.floor(s % 60);
+  return m + ":" + (r < 10 ? "0" : "") + r;
+}
 function renderPicks() {
   const list = state.candidates || [];
   const card = $("pickCard"), box = $("pickList");
@@ -535,28 +566,29 @@ function renderPicks() {
   // 3.4: 후보가 1개면 카드를 숨긴다(원포인트 레슨이 첫 화면 맨 위로 올라오게 — 1개뿐인 후보는 점수판 문구로 충분)
   card.hidden = list.length <= 1;
   if (list.length <= 1) return;
-  $("pickCount").textContent = list.length + "개";
+  const done = Object.keys(state.candScores || {}).length;
+  const countEl = $("pickCount");
+  if (countEl) countEl.textContent = "검출 " + list.length + "개 동작";
+  const stEl = $("pickStatus");
+  if (stEl) stEl.textContent = done >= list.length ? "자동 분석 완료" : "자동 분석 중…";
   $("pickAllBtn").hidden = list.length < 2;
   box.innerHTML = list.map((c, k) => {
     const on = k === state.candidate;
     const sc = state.candScores[k];
-    return "<button type=\"button\" class=\"pick-item" + (on ? " on" : "") + "\" data-k=\"" + k + "\" aria-pressed=\"" + (on ? "true" : "false") + "\">" +
+    const win = state.candWins && state.candWins[k];
+    const range = win ? (fmtMMSS(win.t0) + "~" + fmtMMSS(win.t1)) : (c.t.toFixed(2) + "초");
+    return "<button type=\"button\" class=\"pick-item" + (on ? " on" : "") + "\" data-k=\"" + k + "\" aria-pressed=\"" + (on ? "true" : "false") + "\" aria-label=\"" + (k + 1) + "번 동작 " + range + (sc ? " 점수 " + sc.score : "") + "\">" +
       "<span class=\"pick-no\">" + (k + 1) + "</span>" +
-      "<span class=\"pick-t\">" + c.t.toFixed(2) + "초</span>" +
+      "<span class=\"pick-t\">" + range + "</span>" +
       (on ? "<span class=\"pick-badge\">분석 중</span>" : "") +
-      "<span class=\"pick-score\">" + (sc ? "점수 " + sc.score : "눌러서 분석") + "</span></button>";
+      "<span class=\"pick-score\">" + (sc ? "점수 " + sc.score : "분석 중…") + "</span></button>";
   }).join("");
   Array.from(box.querySelectorAll("button")).forEach(b => {
     b.addEventListener("click", () => selectCandidate(parseInt(b.getAttribute("data-k"), 10)));
   });
   const note = $("pickNote");
   if (note) {
-    if (list.length > 1) {
-      note.textContent = "한 클립에서 스윙 " + list.length + "개를 찾았어요. 지금은 " + (state.candidate + 1) +
-        "번째(" + list[state.candidate].t.toFixed(2) + "초)를 분석했어요. 다른 스윙을 누르면 그 스윙으로 다시 계산해요.";
-    } else {
-      note.textContent = "스윙 1개(" + list[0].t.toFixed(2) + "초)를 찾아 이것으로 분석했어요.";
-    }
+    note.textContent = "영상에서 동작 " + list.length + "개를 자동으로 찾아 모두 분석했어요. 번호를 누르면 그 동작으로 영상 구간·타임라인·지표·3D 비교가 바로 바뀌어요. 필요하면 임팩트 시점이나 스윙 종류를 바꿔 다시 분석할 수 있어요.";
   }
 }
 
@@ -564,6 +596,7 @@ function selectCandidate(k) {
   if (state.busy || !state.frames) return;
   if (k === state.candidate) return;
   if (recomputeAll({ candidate: k })) {
+    if ((state.candidates || []).length > 1 && Object.keys(state.candScores || {}).length < (state.candidates || []).length) autoAnalyzeEach();
     renderAll(true);
     if (state.recordKey) updateRecord(state.recordKey, makeRecord());
     renderHistory();
@@ -572,12 +605,7 @@ function selectCandidate(k) {
 
 function analyzeEach() {
   if (state.busy || !state.frames) return;
-  const out = {};
-  for (let k = 0; k < state.candidates.length; k++) {
-    const s = scoreCandidate(k);
-    if (s) out[k] = s;
-  }
-  state.candScores = out;
+  autoAnalyzeEach();
   renderPicks();
 }
 
@@ -705,6 +733,7 @@ function bind() {
         state.impactOverride = null;
         state.candScores = {};
         if (recomputeAll({ candidate: null })) {
+          if ((state.candidates || []).length > 1) autoAnalyzeEach();
           state.recordKey = saveRecord(makeRecord());
           $("resultSection").hidden = false;
           renderAll(false); renderHistory();
@@ -787,9 +816,11 @@ window.__swingTest = {
     if (o.hand === "L" || o.hand === "R") { state.hand = o.hand; syncHandUI(); }
     state.file = { name: o.name || "test.mp4" };
     state.video = { url: o.videoUrl || "", duration: dur, width: W, height: H };
-    state.impactOverride = null; state.candidate = 0; state.candScores = {};
+    state.impactOverride = null; state.candidate = 0; state.candScores = {}; state.candWins = {}; state.autoAnalyzed = 0;
+    state.coarseFps = state.fps; state.refined = o.refined || null;
     const ok = recomputeAll({ candidate: null });
     if (ok) {
+      if ((state.candidates || []).length > 1) autoAnalyzeEach();
       state.recordKey = null;
       $("resultSection").hidden = false;
       renderAll(false);
@@ -804,12 +835,28 @@ window.__swingTest = {
       fileDur: state.video ? state.video.duration : null, fileW: state.video ? state.video.width : null,
       fileH: state.video ? state.video.height : null, precise: state.precise,
       detection: state.detection, candidates: state.candidates, candidate: state.candidate,
-      candScores: state.candScores,
+      candScores: state.candScores, candWins: state.candWins, autoAnalyzed: state.autoAnalyzed,
+      coarseFps: state.coarseFps, refined: state.refined, multi: (state.candidates || []).length > 1,
       imp: a ? a.imp : null, impAuto: a ? a.impAuto : null, tImpact: a ? a.tImpact : null,
       confidence: a ? a.confidence : null, score: state.report ? state.report.score : null,
       frames: state.frames ? state.frames.length : 0, rawFrames: state.rawFrames ? state.rawFrames.length : 0
     };
   },
+  pickBar: () => {
+    const card = $("pickCard");
+    return {
+      hidden: card ? card.hidden : null,
+      count: $("pickCount") ? $("pickCount").textContent : "",
+      status: $("pickStatus") ? $("pickStatus").textContent : "",
+      note: $("pickNote") ? $("pickNote").textContent : "",
+      chips: Array.from(document.querySelectorAll("#pickList .pick-item")).map(b => ({
+        k: parseInt(b.getAttribute("data-k"), 10), text: b.textContent.replace(/\s+/g, " ").trim(),
+        t: b.querySelector(".pick-t") ? b.querySelector(".pick-t").textContent : "",
+        on: b.classList.contains("on"), pressed: b.getAttribute("aria-pressed")
+      }))
+    };
+  },
+  pickBarRect: () => { const c = $("pickCard"); if (!c) return null; const r = c.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height), w: Math.round(r.width) }; },
   values: () => state.values,
   specs: (stroke) => (STANDARD[stroke] || {}).specs,
   smoothFrames: (frames) => smoothFrames(frames),

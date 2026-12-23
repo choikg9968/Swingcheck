@@ -1951,8 +1951,10 @@ function palmGapOf(side, B, S) {
   return { min: mn, minAbs: mnAbs, n: idx.length };
 }
 // ── 3.3: 겹쳐 보기 자동 정렬 — 표준 3D 피규어(머리 꼭대기~발)를 영상 속 선수 박스에 맞춘다 ─────
-//  target = { hFrac, footY, cx, mirror }  (0~1 정규화 · iframe 박스 = 영상 박스 비율)
+//  target = { hFrac, footY, cx, mirror, azDeg? }  (0~1 정규화 · iframe 박스 = 영상 박스 비율)
 //   hFrac: 피규어 키(머리 꼭대기→발바닥) / 박스 높이 · footY: 발바닥 y / 박스 높이 · cx: 엉덩이 중심 x / 박스 폭
+//   2026-12-23: azDeg(도) — 영상에서 자동 판정한 카메라 방위각(우측면 0 · 정면 90 · 좌측면 180 · 후면 270).
+//   지정하지 않으면 기존처럼 측면(0°) 기준.
 function figureScreenBox() {
   if (!motion || !camera) return null;
   const fr = motion.sampleFrame(state.frame);
@@ -1973,11 +1975,13 @@ function computeAlign(target) {
   const footY = Math.max(0.02, Math.min(1.05, +target.footY || 0.9));
   const cx = Math.max(0.02, Math.min(0.98, +target.cx || 0.5));
   const mirror = !!target.mirror;
+  const azDeg = isFinite(Number(target.azDeg)) ? Number(target.azDeg) : 0;
+  const el = isFinite(Number(target.el)) ? Number(target.el) : 0.10;
   const saveFrame = state.frame;
   const oldCfg = state.alignCfg;
   state.playing = false; state.lock = null; state.alignCfg = null;
-  // 기준 자세: 측면 프리셋(az 0 · el 0.10) · 확대/이동 0
-  state.az = 0; state.el = 0.10; state.mirror = mirror; state.zoom = 1; state.panX = 0; state.panY = 0;
+  // 기준 자세: 방위각 azDeg(기본 측면 0°) · el 0.10 · 확대/이동 0
+  state.az = azDeg * D2R; state.el = el; state.mirror = mirror; state.zoom = 1; state.panX = 0; state.panY = 0;
   const N = motion.N;
   const samples = STAGES.map(s => Math.max(0, Math.min(N, s.frame)));
   samples.push(0, Math.round(N * 0.5));
@@ -1999,7 +2003,7 @@ function computeAlign(target) {
   const hWorld = wSorted[wSorted.length >> 1];
   // 고정 카메라 거리: 표준 피규어의 월드 높이(중앙값)가 화면 높이의 hFrac이 되도록
   const dFixed = Math.max(2, hWorld / (2 * hFrac * tanHalf));
-  state.alignCfg = { hFrac: hFrac, footY: footY, cx: cx, mirror: mirror, dFixed: +dFixed.toFixed(4),
+  state.alignCfg = { hFrac: hFrac, footY: footY, cx: cx, mirror: mirror, azDeg: azDeg, el: el, dFixed: +dFixed.toFixed(4),
     base: { top: +top0.toFixed(4), bottom: +bot0.toFixed(4), hipX: +hip0.toFixed(4), height: +h0.toFixed(4), worldHeight: +hWorld.toFixed(4) } };
   state.frame = saveFrame;
   fitCamera();
@@ -2039,6 +2043,7 @@ window.__pro = {
   unlock() { state.lock = null; fitCamera(); return true; },
   // 3.3: 겹쳐 보기 자동 정렬·좌우 반전 API
   setAlign(target) { return computeAlign(target); },
+  clearAlign() { if (state.alignCfg) { state.alignCfg = null; fitCamera(); renderNow(); } return true; },
   figureBox() { return figureScreenBox(); },
   alignCfg() { return state.alignCfg ? JSON.parse(JSON.stringify(state.alignCfg)) : null; },
   setMirror(on) {

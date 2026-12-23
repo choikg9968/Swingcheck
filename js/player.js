@@ -13,6 +13,7 @@
 import { makeTimeline, timeAtP, pAtTime, phaseIndexAtP, phaseP, nearestFrameIndex, clamp01 } from "./sync.js";
 import { drawVideoPane } from "./anim.js";
 import { analyzeClip } from "./posecheck.js";
+import { detectDirection } from "./direction.js";
 import { readSess, writeSess } from "./store.js";
 
 const KEY_MODE = "view.mode";
@@ -72,6 +73,7 @@ export function createPlayer() {
     meTag: g("meTag"), confNote: g("cmpConf"),
     warn: g("cmpUpperWarn"),
     autoAlign: g("cmpAutoAlign"), mirror: g("cmpMirror"), resetAlign: g("cmpResetAlign"),
+    dirBadge: g("cmpDirBadge"),
     scale: g("cmpScale"), scaleVal: g("cmpScaleVal"), shiftX: g("cmpShiftX"), shiftY: g("cmpShiftY")
   };
   if (!ui.card || !ui.video || !ui.overlay) return null;
@@ -83,6 +85,7 @@ export function createPlayer() {
     chipsFor: "", last: null, lastMe: null, lastV3: 0,
     phaseRows: null, onPhase: null, ovOp: 0.65,
     clip: null, align: { mirror: false, scale: 1, dx: 0, dy: 0 }, lastAlign: null,
+    dir: null, dirApplied: false, dirManual: false,   // 2026-12-23: 영상 방향 자동 판정 결과 · 적용 여부 · 수동 반전
     v: { frame: ui.frame, win: null, loaded: false, ready: false, failed: false, strokeId: "", stages: null, N: 0, fps: 1000, lastFrame: -1, timer: 0, wantStroke: "" }
   };
 
@@ -138,7 +141,8 @@ export function createPlayer() {
     // 모드를 바꿔도 p는 그대로 — 숨겼다 켠 화면도 지금 p에서 다시 그린다.
     requestAnimationFrame(() => {
       render({ sync: true });
-      if (m === "overlay") autoAlign(false);   // 3.3: 겹쳐 보기로 들어오면 자동 정렬
+      if (st.dir) applyDirection();
+      else if (m === "overlay") autoAlign(false);   // 3.3: 겹쳐 보기로 들어오면 자동 정렬
     });
   }
 
@@ -170,7 +174,9 @@ export function createPlayer() {
       hFrac: Math.max(0.04, Math.min(1.0, (b.height * bh / h) * st.align.scale)),
       footY: Math.max(0.02, Math.min(1.05, (oy + b.footY * bh) / h + st.align.dy)),
       cx: Math.max(0.02, Math.min(0.98, (ox + b.hipX * bw) / w + st.align.dx)),
-      mirror: !!st.align.mirror
+      mirror: !!st.align.mirror,
+      azDeg: (st.dir && isFinite(st.dir.azDeg)) ? st.dir.azDeg : 0,
+      el: 0.10
     };
     try {
       const res = v.win.__pro.setAlign(target);
@@ -179,10 +185,63 @@ export function createPlayer() {
     } catch (e) { return false; }
   }
   function autoAlign(reset) {
-    if (reset) { st.align.scale = 1; st.align.dx = 0; st.align.dy = 0; }
+    if (reset) { st.align.scale = 1; st.align.dx = 0; st.align.dy = 0; st.align.mirror = false; st.dirManual = false; }
     syncAlignUI();
-    if (st.mode === "overlay") return pushAlign();
-    return false;
+    // 방향 재맞춤: 현재 분석 구간의 자세에서 다시 판별해 표준 3D 시점·좌우를 맞춘다.
+    if (reset && st.ready) computeDir();
+    const ok = applyDirection();
+    return ok;
+  }
+
+  // ── 2026-12-23: 영상 방향 자동 맞춤 ──────────────────────────────────────
+  // 분석 구간의 자세(start→finish)에서 카메라 방위각 az와 좌우 방향을 판정한다(direction.js).
+  //  · 나린히/표준: 뷰어 카메라 시점을 azDeg 로 맞춘다(setView).
+  //  · 겹쳐 보기: 자동 정렬(setAlign)에 azDeg 를 함께 넘져 위치·크기까지 맞춘다.
+  //  · 좌우 반전 버튼은 st.align.mirror 를 토글해 azEff = azDeg + 180(또는 setMirror)을 적용한다.
+  function computeDir() {
+    if (!st.ready || !st.frames || !st.phases) { st.dir = null; return null; }
+    try {
+      st.dir = detectDirection(st.frames, st.phases, st.W, st.H, st.hand, st.stroke);
+    } catch (e) {
+      st.dir = null;
+    }
+    st.dirApplied = false;
+    updateDirBadge();
+    return st.dir;
+  }
+  function updateDirBadge() {
+    const el = ui.dirBadge;
+    if (!el) return;
+    const d = st.dir;
+    if (!d || !d.ok) { el.textContent = "🧭 방향 자동 맞춤 —"; el.classList.add("low"); el.dataset.conf = "none"; return; }
+    // ‘좌우 반전’ = 자동 판정과 반대쪽(기본은 왼쪽을 향하면 반전으로 표기). 수동 반전을 누르면 그 반대가 된다.
+    const flipped = (!!d.mirror) !== (!!st.align.mirror);
+    el.textContent = "🧭 방향 자동 맞춤 · " + d.viewLabel + " · " + (flipped ? "좌우 반전" : "좌우 일치");
+    el.classList.toggle("low", d.conf === "low");
+    el.dataset.az = String(d.azDeg);
+    el.dataset.view = d.viewKey;
+    el.dataset.dir = d.dir;
+    el.dataset.conf = d.conf;
+    el.dataset.flipped = flipped ? "1" : "0";
+  }
+  function applyDirection(opts) {
+    const v = st.v, d = st.dir;
+    updateDirBadge();
+    if (!d || !d.ok) return false;
+    if (!v.ready || !v.win || !v.win.__pro) return false;   // 뷰어 준비 완료(pollViewer) 뒤에 다시 호출된다
+    try {
+      if (st.mode === "overlay") {
+        pushAlign();
+      } else {
+        const pr = v.win.__pro;
+        if (typeof pr.clearAlign === "function" && pr.alignCfg && pr.alignCfg()) pr.clearAlign();
+        if (typeof pr.setView === "function") pr.setView({ azDeg: d.azDeg, el: 0.10, zoom: 1, panX: 0, panY: 0 });
+        if (typeof pr.setMirror === "function") pr.setMirror(!!st.align.mirror);
+        syncViewer(st.p, true);
+      }
+      st.dirApplied = true;
+      return true;
+    } catch (e) { return false; }
   }
   function syncWarn() {
     if (!ui.warn) return;
@@ -227,7 +286,7 @@ export function createPlayer() {
       v.stages = w.__pro.stages(); v.N = w.__pro.info().N;
       v.ready = true; v.lastFrame = -1;
       syncViewer(st.p, true);
-      if (st.mode === "overlay") pushAlign();   // 3.3: 스윙이 바뀌면 새 표준 자세로 다시 정렬
+      applyDirection();   // 2026-12-23: 스윙이 바뀌면 새 표준 자세에 방향을 다시 적용(겹쳐 보기는 위치·크기까지)
     }).catch(() => { v.failed = true; });
   }
   function pollViewer() {
@@ -247,7 +306,7 @@ export function createPlayer() {
             v.stages = w.__pro.stages(); v.N = w.__pro.info().N; v.fps = w.__pro.info().fps || 1000;
             v.ready = true; v.lastFrame = -1;
             syncViewer(st.p, true);
-            if (st.mode === "overlay") pushAlign();   // 3.3: 로드 완료 → 겹쳐 보기 자동 정렬
+            applyDirection();   // 2026-12-23: 로드 완료 → 영상에서 판별한 방향(az)을 적용
           }
           ok = true;
         }
@@ -452,6 +511,9 @@ export function createPlayer() {
     // 3.3: 선수 안정 박스·상체 타당성(자동 정렬 + 보조선 환각 억제 + 경고 배지)
     st.clip = analyzeClip(d.frames, st.W, st.H);
     if (!keepP) { st.align.scale = 1; st.align.dx = 0; st.align.dy = 0; }
+    // 2026-12-23: 새 분석(또는 다른 후보 스윙)이면 방향을 다시 판별하고 수동 반전을 초기화한다
+    st.align.mirror = false; st.dirManual = false;
+    computeDir();
     syncAlignUI();
     setViewerStroke(st.stroke);
     if (d.videoUrl && d.videoUrl !== st.url) {
@@ -465,7 +527,7 @@ export function createPlayer() {
     st.stall = 0;
     seekVideo(timeAtP(st.tl, st.p));
     render({ sync: true });
-    if (st.mode === "overlay") pushAlign();
+    applyDirection();
   }
 
   function reset() {
@@ -473,6 +535,8 @@ export function createPlayer() {
     if (st.raf) { try { cancelAnimationFrame(st.raf); } catch (e) { /* ignore */ } st.raf = 0; }
     st.ready = false; st.frames = null; st.phases = null; st.tl = null; st.p = 0;
     st.chipsFor = ""; st.last = null; st.lastMe = null; st.clip = null; st.lastAlign = null;
+    st.dir = null; st.dirApplied = false; st.dirManual = false;
+    updateDirBadge();
     updatePlay();
   }
 
@@ -532,13 +596,17 @@ export function createPlayer() {
       b.addEventListener("click", () => applyMode(b.getAttribute("data-mode")));
     });
   }
-  // 3.3: 겹쳐 보기 정렬 도구 — 자동 맞춤 · 좌우 반전 · 크기/위치 미세 조정
+  // 3.3: 겹쳐 보기·방향 맞춤 도구 — 방향 재맞춤 · 좌우 반전 · 초기화
   if (ui.autoAlign) ui.autoAlign.addEventListener("click", () => { autoAlign(true); });
   if (ui.resetAlign) ui.resetAlign.addEventListener("click", () => { autoAlign(true); });
   if (ui.mirror) ui.mirror.addEventListener("click", () => {
     st.align.mirror = !st.align.mirror;
+    st.dirManual = true;
     syncAlignUI();
-    pushAlign();
+    updateDirBadge();
+    const v = st.v;
+    if (st.mode === "overlay") pushAlign();
+    else if (v.ready && v.win && v.win.__pro && typeof v.win.__pro.setMirror === "function") { try { v.win.__pro.setMirror(!!st.align.mirror); } catch (e) { /* ignore */ } }
   });
   if (ui.scale) ui.scale.addEventListener("input", () => {
     const v = parseInt(ui.scale.value, 10);
@@ -615,7 +683,20 @@ export function createPlayer() {
                     upperWarn: !!(st.clip && st.clip.box && st.clip.box.upperLow),
                     warnHidden: ui.warn ? ui.warn.hidden : null }),
     autoAlign: (reset) => autoAlign(reset !== false),
-    anchorsFor: (p) => (st.v.stages && st.v.N) ? viewerFrameForP(p, st.v.stages, st.v.N) : null
+    anchorsFor: (p) => (st.v.stages && st.v.N) ? viewerFrameForP(p, st.v.stages, st.v.N) : null,
+    // 2026-12-23: 방향 자동 판정·적용 상태(검증용 읽기 전용)
+    dir: () => {
+      const d = st.dir;
+      let vs = null;
+      try { if (st.v.ready && st.v.win && st.v.win.__pro && st.v.win.__pro.state) vs = st.v.win.__pro.state(); } catch (e) { vs = null; }
+      return {
+        result: d ? Object.assign({}, d, { signals: Object.assign({}, d.signals) }) : null,
+        applied: !!st.dirApplied, manualMirror: !!st.align.mirror, dirManual: !!st.dirManual,
+        badge: ui.dirBadge ? ui.dirBadge.textContent : "",
+        viewer: vs ? { az: +(+vs.az).toFixed(2), camAzDeg: vs.camAzDeg, mirror: !!vs.mirror, align: !!vs.align, stroke: st.v.strokeId } : null
+      };
+    },
+    recomputeDir: () => { computeDir(); applyDirection(); return st.dir; }
   };
 
   return {

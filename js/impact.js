@@ -26,7 +26,11 @@ export const WEIGHTS = {
 
 // 후보 분리 기준: 스윙 두 개가 이보다 가까우면 한 스윙의 내부 피크로 본다.
 export const MIN_SEP_S = 1.2;
-export const PEAK_FRAC = 0.45;
+// 2026-12-23: 10초+ 다중동작 자동 추출 — 피크 문턱 0.45→0.42, 후보 상한 4→8.
+//  그리고 자동 분석 후보는 최고점수의 PEAK_KEEP(0.55) 이상만 남겨(최소 1개) 약한 잡음 피크를 걸러 낸다.
+export const PEAK_FRAC = 0.42;
+export const PEAK_KEEP = 0.55;
+export const MAX_CANDIDATES = 8;
 
 function p2d(lm, i, W, H) {
   const p = lm[i];
@@ -163,11 +167,15 @@ export function findSwingCandidates(frames, hand, W, H, stroke, opts) {
   for (const i of peaks) {
     if (keep.some(j => Math.abs(rows[j].t - rows[i].t) < sep)) continue;
     keep.push(i);
-    if (keep.length >= (o.max || 4)) break;
+    if (keep.length >= (o.max || MAX_CANDIDATES)) break;
   }
   keep.sort((a, b) => rows[a].t - rows[b].t);
+  // 약한 잡음 피크 정리: 최고점 후보의 PEAK_KEEP 이상만 유지(최소 1개 — 최고점은 항상 남긴다)
+  let topScore = 0, topIdx = -1;
+  for (const i of keep) { if (sig.score[i] > topScore) { topScore = sig.score[i]; topIdx = i; } }
+  const filtered = keep.filter(i => i === topIdx || sig.score[i] >= PEAK_KEEP * topScore);
   return {
-    list: keep.map(i => ({ idx: i, t: rows[i].t, score: sig.score[i], parts: sig.parts[i] })),
+    list: filtered.map(i => ({ idx: i, t: rows[i].t, score: sig.score[i], parts: sig.parts[i] })),
     fps: feat.fps, max: sig.max, feat: feat, signals: sig
   };
 }

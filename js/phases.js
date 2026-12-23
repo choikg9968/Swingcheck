@@ -225,6 +225,19 @@ export function serveImpact(frames, W, H, hand, imp) {
   return best;
 }
 
+// 2026-12-23: 혼합 밀도 프레임(긴 영상 정밀 재샘플) 대응 — 구간 안의 이웃 프레임 간격 중앙값으로 fps를 잡는다.
+export function localFps(frames, lo, hi) {
+  const a = Math.max(1, Math.round(lo || 0)), b = Math.min((frames ? frames.length : 1) - 1, Math.round(hi == null ? frames.length - 1 : hi));
+  const dts = [];
+  for (let i = a; i <= b; i++) {
+    const dt = frames[i] && frames[i - 1] ? frames[i].t - frames[i - 1].t : 0;
+    if (dt > 0.001 && dt < 3) dts.push(dt);
+  }
+  if (!dts.length) return (frames && frames.length > 1 && frames[1].t > frames[0].t) ? 1 / (frames[1].t - frames[0].t) : 15;
+  dts.sort((x, y) => x - y);
+  return 1 / dts[dts.length >> 1];
+}
+
 // a = {imp, tImpact, loadToImpact}. 반환: 7개 {key,label,idx,t}
 // seg: 후보 스윙 구간 {lo, hi} — 한 클립에 스윙이 여럿일 때 다른 스윙으로 국면이 넘어가지 않게 자른다.
 export function detectPhases(frames, W, H, hand, imp, loadToImpact, stroke, seg) {
@@ -232,7 +245,7 @@ export function detectPhases(frames, W, H, hand, imp, loadToImpact, stroke, seg)
   const S = seg || {};
   const segLo = Math.max(0, isFinite(S.lo) ? S.lo : 0);
   const segHi = Math.min(n - 1, isFinite(S.hi) ? S.hi : n - 1);
-  const fps = n > 1 && frames[1].t > frames[0].t ? 1 / (frames[1].t - frames[0].t) : 15;
+  const fps = localFps(frames, segLo, segHi);
   const ok = i => i >= 0 && i < n && frames[i] && frames[i].lm && sr.raw[i];
   const near = t => {
     let b = imp, bd = Infinity;
@@ -364,7 +377,7 @@ export function analyzePhases(frames, W, H, hand, stroke, impOverride, opts) {
   const c = sr.raw[imp];
   if (!c || c.wv < 0.5) reasons.push("임팩트 부근 손목 가시성이 낮음");
   if (imp <= seg.lo + 1 || imp >= seg.hi - 1) reasons.push("손목 속도 최고점이 영상 끝에 붙음");
-  const fps = frames.length > 1 && frames[1].t > frames[0].t ? 1 / (frames[1].t - frames[0].t) : 15;
+  const fps = localFps(frames, Math.max(0, imp - 20), Math.min(n - 1, imp + 20));
   // 임팩트 부근(±0.15초)의 최고 속도와, 그 주변(±0.5초) 밖 영상 전체의 최고 속도를 비교한다.
   const nearWin = Math.round(0.15 * fps), farWin = Math.round(0.5 * fps);
   let localPeak = 0;

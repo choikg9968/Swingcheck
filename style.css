@@ -473,8 +473,9 @@ details.details summary span{ color:var(--muted); font-weight:600; font-size:.8r
 .detect-actions .primary{ width:auto; flex:1 1 170px; margin-top:0; }
 .detect-actions .ghost{ flex:0 0 auto; }
 
-/* ── 스윙 후보 ── */
+/* ── 스윙 후보 / 동작 전환 바 ── */
 .pick-count{ font-size:.8rem; color:var(--muted); font-weight:700; }
+.pick-status{ margin:2px 0 8px; font-size:.74rem; font-weight:800; color:var(--court); letter-spacing:-.01em; }
 .pick-list{ display:flex; flex-direction:column; gap:7px; }
 .pick-item{
   display:flex; align-items:center; gap:10px; text-align:left; width:100%;
@@ -1517,6 +1518,12 @@ body.s3d-open{ overflow: hidden; }
 .cmp-ovrow .mini-label{ flex:none; width:auto; white-space:nowrap; font-size:.7rem; font-weight:800; color:var(--muted); }
 .cmp-ovrow input[type=range]{ flex:1; min-width:0; margin:0; height:26px; }
 .cmp-align-tools{ gap:6px; margin-top:1px; }
+/* 2026-12-23: 방향 자동 맞춤 배지 + 수동 도구(나란히·겹쳐 보기 모두 항상 표시) */
+.cmp-dirbar{ display:flex; flex-direction:column; gap:5px; margin:0 0 8px; }
+.cmp-dir-badge{ display:block; padding:5px 10px; border-radius:10px; background:var(--page); border:1px solid var(--line);
+  font-size:.74rem; font-weight:800; color:var(--court); letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.cmp-dir-badge.low{ color:var(--muted); }
+.cmp-dirbar .cmp-align-tools{ display:flex; gap:6px; margin-top:0; }
 .cmp-tool{ flex:1; min-width:0; border:1px solid var(--line); background:var(--card); border-radius:10px; padding:6px 4px;
   font-size:.72rem; font-weight:800; color:var(--muted); cursor:pointer; white-space:nowrap; }
 .cmp-tool.on{ background:var(--court); border-color:var(--court); color:var(--ball); }
@@ -1603,6 +1610,29 @@ body.s3d-open{ overflow: hidden; }
 #courtsView .ct-pin.kk-pin.live.live-shop i, .courts-scope .ct-pin.kk-pin.live.live-shop i{ background:#F97316; }
 #courtsView .ct-pin.kk-pin.live.sel i, .courts-scope .ct-pin.kk-pin.live.sel i{ width:16px; height:16px; box-shadow:0 0 0 3px #fff, 0 0 0 5px #0D9488, 0 2px 6px rgba(0,0,0,.4); }
 #courtsView .ct-pin.kk-pin.live.live-shop.sel i, .courts-scope .ct-pin.kk-pin.live.live-shop.sel i{ box-shadow:0 0 0 3px #fff, 0 0 0 5px #F97316, 0 2px 6px rgba(0,0,0,.4); }
+/* 2026-12-23: 레슨(코치·아카데미) — 확인 핀은 보라 테두리, 카카오 실시간 레슨 핀은 보라 네모 */
+#courtsView .ct-pin.kk-pin.verified.lesson i, .courts-scope .ct-pin.kk-pin.verified.lesson i{ box-shadow:0 0 0 2px #fff, 0 0 0 4px #8B5CF6, 0 1px 4px rgba(0,0,0,.35); }
+#courtsView .ct-pin.kk-pin.verified.lesson.sel i, .courts-scope .ct-pin.kk-pin.verified.lesson.sel i{ width:17px; height:17px; box-shadow:0 0 0 3px #fff, 0 0 0 5px #8B5CF6, 0 2px 6px rgba(0,0,0,.4); }
+#courtsView .ct-pin.kk-pin.live.live-lesson i, .courts-scope .ct-pin.kk-pin.live.live-lesson i{ background:#7C3AED; }
+#courtsView .ct-pin.kk-pin.live.live-lesson.sel i, .courts-scope .ct-pin.kk-pin.live.live-lesson.sel i{ box-shadow:0 0 0 3px #fff, 0 0 0 5px #7C3AED, 0 2px 6px rgba(0,0,0,.4); }
+
+/* 2026-12-23: 전국 지역 바로가기 칩 행 — 가로 스크롤(페이지 가로 넘침 없음) */
+#courtsView .ct-region-row, .courts-scope .ct-region-row{ display:flex; flex-wrap:nowrap; align-items:center; gap:6px; overflow-x:auto; overflow-y:hidden; max-width:100%; padding:0 2px 8px; margin:0; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+#courtsView .ct-region-row::-webkit-scrollbar, .courts-scope .ct-region-row::-webkit-scrollbar{ display:none; }
+#courtsView .ct-region-row .ct-region-chip, .courts-scope .ct-region-row .ct-region-chip{ flex:0 0 auto; min-height:30px; height:30px; padding:0 11px; border:0; border-radius:999px; background:var(--cf); color:inherit; font-size:12px; font-weight:700; white-space:nowrap; line-height:1; }
+#courtsView .ct-region-row .ct-region-chip.on, .courts-scope .ct-region-row .ct-region-chip.on{ background:#1B6B3A; color:#fff; }
+@media (prefers-color-scheme: dark){
+  #courtsView .ct-region-row .ct-region-chip.on, .courts-scope .ct-region-row .ct-region-chip.on{ background:#4ADE80; color:#052E16; }
+}
+#courtsView .ct-badge.purple, .courts-scope .ct-badge.purple{ background:#EDE9FE; color:#6D28D9; font-weight:800; }
+@media (prefers-color-scheme: dark){ #courtsView .ct-badge.purple, .courts-scope .ct-badge.purple{ background:rgba(124,58,237,.24); color:#C4B5FD; } }
+#courtsView .ct-leg-item.lesson, .courts-scope .ct-leg-item.lesson{ color:#6D28D9; font-weight:700; }
+#courtsView .ct-leg-item.live-lesson, .courts-scope .ct-leg-item.live-lesson{ color:#7C3AED; font-weight:700; }
+@media (prefers-color-scheme: dark){ #courtsView .ct-leg-item.lesson, .courts-scope .ct-leg-item.lesson, #courtsView .ct-leg-item.live-lesson, .courts-scope .ct-leg-item.live-lesson{ color:#C4B5FD; } }
+#courtsView .ct-live-card.ct-live-lesson, .courts-scope .ct-live-card.ct-live-lesson{ border-left-color:#7C3AED; }
+#courtsView .ct-live-card.ct-live-lesson .ct-badge.live, .courts-scope .ct-live-card.ct-live-lesson .ct-badge.live{ background:#EDE9FE; color:#6D28D9; }
+#courtsView .ct-live-card.ct-live-shops .ct-badge.live, .courts-scope .ct-live-card.ct-live-shops .ct-badge.live{ background:#FFEDD5; color:#C2410C; }
+#courtsView .co-card.co-flash, .courts-scope .co-card.co-flash{ outline:2px solid #8B5CF6; outline-offset:2px; }
 
 /* 내 위치: 흰 링 + 파란 점 + 두 겹 펄스 헤일로 (zIndex 최상위 CustomOverlay) */
 #courtsView .ct-kk-me, .courts-scope .ct-kk-me{ position:relative; width:44px; height:44px; pointer-events:none; }

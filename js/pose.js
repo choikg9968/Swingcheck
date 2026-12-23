@@ -5,6 +5,11 @@
 //  - wasm: FilesetResolver.forVisionTasks("./vendor") → ./vendor/vision_wasm_internal.js · .wasm
 //  - 모델: fetch("./models/pose_landmarker_lite.task") → baseOptions.modelAssetBuffer
 // 영상 파일은 이 기기 안에서만 읽는다(업로드 없음).
+//
+// 2026-12-23: 10초 상한 제거 — 영상 길이에 따라 적응 fps(프레임 예산 270/정밀 750)로 전 영상을 훑고,
+//  긴 영상(fps<12)은 후보 스윙 주변(±1.25초)만 20fps로 다시 샘플해 합친다.
+import { findSwingCandidates } from "./impact.js";
+
 const VENDOR = "./vendor";
 const MODELS = {
   lite: "./models/pose_landmarker_lite.task",
@@ -12,6 +17,24 @@ const MODELS = {
 };
 
 export const PRECISE_FPS = 30;
+export const MAX_ANALYSIS_DUR = 240;   // 초 — 4분(10초·30초·60초·2분+ 모두 수용)
+export const COARSE_BUDGET = 270;       // 일반 모드 전체 프레임 예산
+
+export const REFINE_FPS = 20;
+export const REFINE_HALF_S = 1.25;
+export const REFINE_MAX_CANDS = 5;
+
+// 영상 길이 → 적응 fps(0.5 단위). 짧은 영상은 지금까지과 같은 15~20fps(정밀 30fps),
+// 긴 영상은 프레임 예산 안으로 낮춰 모바일 CPU·메모리를 지키고, 후보 주변은 따로 정밀하게 읽는다.
+export function adaptiveFpsFor(dur, precise) {
+  const d = Number(dur) > 0 ? Number(dur) : 10;
+  const cap = precise ? PRECISE_FPS : (d <= 5 ? 20 : 15);
+  const budget = precise ? 750 : COARSE_BUDGET;
+  let f = Math.floor((budget / Math.max(0.1, d)) * 2) / 2;
+  if (!isFinite(f) || f < 1.5) f = 1.5;
+  return Math.min(cap, f);
+}
+export function shouldRefine(coarseFps, dur) { return coarseFps < 12 && dur > 12; }
 
 let landmarks = {}; // variant -> PoseLandmarker
 let tsNext = 0;
@@ -207,8 +230,9 @@ export function probeVideoUrl(url) {
   });
 }
 
-// fps(12~30)로 고정 간격 프레임을 뽑는다. 반환 {frames:[{t,lm,wlm}], W, H, duration, fps, model}
+// fps(적응: 12~30fps)로 고정 간격 프레임을 뽑는다. 반환 {frames:[{t,lm,wlm}], W, H, duration, fps, model, coarseFps, refined}
 // opts.model: "lite"(기본, 빠름) | "full"(정밀 모드)
+// opts.hand / opts.stroke: 긴 영상 정밀 재샘플(refine)의 후보 검출에 쓴다.
 export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   const o = opts || {};
   const variant = o.model === "full" ? "full" : "lite";
@@ -223,37 +247,78 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   });
   const dur = v.duration;
   if (!(dur > 0.3)) throw new Error("영상 길이를 읽지 못했습니다(" + dur + "초).");
-  if (dur > 10.05) throw new Error("영상이 " + dur.toFixed(1) + "초입니다. 10초 이내 영상만 분석할 수 있어요.");
-  // 성능을 고려해 15fps(5초 이하 짧은 영상은 20fps). 12~30fps 조건 안.
-  const useFps = fps || (dur <= 5 ? 20 : 15);
+  if (dur > MAX_ANALYSIS_DUR) throw new Error("영상이 " + dur.toFixed(0) + "초입니다. " + Math.round(MAX_ANALYSIS_DUR / 60) + "분 이내 영상만 분석할 수 있어요.");
+  // 성능을 고려해 적응 fps — 5초 이하 20fps, 그 이상 15fps에서 길이에 따라 점점 낮춘다.
+  const useFps = fps || adaptiveFpsFor(dur, variant === "full");
   const n = Math.max(2, Math.floor(dur * useFps));
   const frames = [];
   const base = tsNext;
   let lastTs = base;
+  const detectAt = async (t, i) => {
+    await seek(v, t);
+    const ts = Math.max(lastTs + 1, base + Math.round(t * 1000) + i);
+    lastTs = ts;
+    let r;
+    try { r = lm.detectForVideo(v, ts); }
+    catch (e) { throw new Error("자세 추정 실행 실패(프레임 " + i + "): " + errMsg(e)); }
+    tsNext = ts + 1;
+    let lm2 = null, wlm = null;
+    if (r && r.landmarks && r.landmarks[0]) {
+      lm2 = r.landmarks[0].map(p => ({ x: p.x, y: p.y, visibility: p.visibility === undefined ? 1 : p.visibility }));
+    }
+    if (r && r.worldLandmarks && r.worldLandmarks[0]) {
+      wlm = r.worldLandmarks[0].map(p => ({ x: p.x, y: p.y, z: p.z, visibility: p.visibility === undefined ? 1 : p.visibility }));
+    }
+    return { t: t, lm: lm2, wlm: wlm };
+  };
+  let refined = null;
   try {
     for (let i = 0; i < n; i++) {
       const t = Math.min(i / useFps, Math.max(0, dur - 0.03));
-      await seek(v, t);
-      const ts = Math.max(lastTs + 1, base + Math.round(t * 1000) + i);
-      lastTs = ts;
-      let r;
-      try { r = lm.detectForVideo(v, ts); }
-      catch (e) { throw new Error("자세 추정 실행 실패(프레임 " + i + "): " + errMsg(e)); }
-      tsNext = ts + 1;
-      let lm2 = null, wlm = null;
-      if (r && r.landmarks && r.landmarks[0]) {
-        lm2 = r.landmarks[0].map(p => ({ x: p.x, y: p.y, visibility: p.visibility === undefined ? 1 : p.visibility }));
-      }
-      if (r && r.worldLandmarks && r.worldLandmarks[0]) {
-        wlm = r.worldLandmarks[0].map(p => ({ x: p.x, y: p.y, z: p.z, visibility: p.visibility === undefined ? 1 : p.visibility }));
-      }
-      frames.push({ t: t, lm: lm2, wlm: wlm });
+      frames.push(await detectAt(t, i));
       if (onProgress) onProgress(i + 1, n);
+    }
+    // 긴 영상: 낮은 fps로 훑은 전체에서 스윙 후보를 찾고, 그 주변(±1.25초)만 20fps로 다시 샘플해 합친다.
+    if (o.refine !== false && !fps && shouldRefine(useFps, dur) && frames.length > 10) {
+      if (onStatus) onStatus("긴 영상 — 동작 후보 주변을 정밀 재샘플하는 중…");
+      let cands = [];
+      try { cands = findSwingCandidates(frames, o.hand || "R", v.videoWidth || 1, v.videoHeight || 1, o.stroke || "fh", { max: REFINE_MAX_CANDS }).list || []; } catch (e) { cands = []; }
+      // 겹치는 창은 합친다
+      const raw = cands.map(c => [Math.max(0, c.t - REFINE_HALF_S), Math.min(dur - 0.03, c.t + REFINE_HALF_S)]).sort((a, b) => a[0] - b[0]);
+      const wins = [];
+      for (const w of raw) {
+        const last = wins[wins.length - 1];
+        if (last && w[0] <= last[1] + 0.15) last[1] = Math.max(last[1], w[1]); else wins.push([w[0], w[1]]);
+      }
+      const plans = wins.map(w => ({ a: w[0], b: w[1], n: Math.max(2, Math.round((w[1] - w[0]) * REFINE_FPS)) }));
+      const totalRef = plans.reduce((s, p) => s + p.n, 0);
+      if (totalRef > 0) {
+        const dense = [];
+        let done = 0;
+        for (const p of plans) {
+          for (let i = 0; i <= p.n; i++) {
+            const t = Math.min(p.b, p.a + i / REFINE_FPS);
+            dense.push(await detectAt(t, n + done));
+            done++;
+            if (onProgress) onProgress(Math.min(n + totalRef, n + done), n + totalRef);
+          }
+        }
+        const inWin = (t) => wins.some(w => t >= w[0] - 0.001 && t <= w[1] + 0.001);
+        const merged = frames.filter(f => !inWin(f.t)).concat(dense).sort((a, b) => a.t - b.t);
+        // 같은 시각 중복 제거
+        const uniq = [];
+        for (const f of merged) { if (!uniq.length || Math.abs(f.t - uniq[uniq.length - 1].t) > 1e-4) uniq.push(f); }
+        refined = { fps: REFINE_FPS, windows: wins.map(w => [+w[0].toFixed(2), +w[1].toFixed(2)]), cands: cands.length, added: dense.length, frames: uniq.length };
+        frames.length = 0;
+        for (const f of uniq) frames.push(f);
+      } else {
+        refined = { fps: REFINE_FPS, windows: [], cands: 0, added: 0, frames: frames.length };
+      }
     }
   } finally {
     tsNext += 2000;
   }
-  return { frames: frames, W: v.videoWidth || 0, H: v.videoHeight || 0, duration: dur, fps: useFps, model: variant, video: v, url: url };
+  return { frames: frames, W: v.videoWidth || 0, H: v.videoHeight || 0, duration: dur, fps: useFps, model: variant, video: v, url: url, coarseFps: useFps, refined: refined };
 }
 
 // 2.2 경기 분석: 영상의 [start, end] 구간만 fps(최대 15)로 읽는다.
