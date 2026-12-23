@@ -2293,10 +2293,14 @@ function switchCtTab(name) {
   const isFind = isFindTab(name);   // 2026-12-23: 레슨 탭도 같은 카카오맵 + 실시간 검색을 쓴다
   const fb = $("#ctFindBody");
   if (fb) fb.classList.toggle("on", isFind);
-  const cb = $("#ctCourtsBody"), sb = $("#ctShopsBody"), kob = $("#ctCoachBody");
+  const cb = $("#ctCourtsBody"), sb = $("#ctShopsBody"), kob = $("#ctCoachBody"), lb = $("#ctLiveBody");
   if (cb) cb.hidden = name !== "courts";
   if (sb) sb.hidden = name !== "shops";
   if (kob) kob.hidden = name !== "coach";
+  // 2026-12-23: 레슨 탭은 카카오 실시간 레슨 결과를 확인된 코치·아카데미 목록보다 위(지도 바로 아래)에 둔다.
+  if (fb && lb && kob) {
+    if (name === "coach") fb.insertBefore(lb, kob); else fb.appendChild(lb);
+  }
   state.liveSelected = null;
   state.selected = null;
   if (isFind && DATA) {
