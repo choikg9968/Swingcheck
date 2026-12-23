@@ -4,9 +4,9 @@
 //  2.4: 후보 칩 탭/‘선택 구간 바로 분석’ → 코트 4점 없이 즉시 화면 상대 좌표(%)로 2단계 실행 → 결과 직행.
 //       코트 4점 캘리브레이션(실제 m 변환)은 접힌 아코디언(선택)으로 내리고, 원할 때 ‘미터(m)로 재계산’.
 //       후보는 긴 랠리 TOP 10 그리드 + ‘전체 N개 보기’ 토글, 자동 선택은 4초 이상 최고 점수 랠리.
-//       모델 기본(빠름)/정밀(풀) 토글 + 발 검출 실패 시 원클릭 재시도 버튼.
+//       2026-12-23: 정밀(full) 모델 단일화 — 모델 선택 토글 제거, 항상 정밀(풀) 모델. 발 검출 실패 시 원클릭 재시도 버튼.
 // 2.5: 1단계 스캔 600초 초과 영상 0.5fps(최대 500샘플) · seek 1개 실패는 건너뛰고 계속(연속 5회일 때만 중단, 요약에 '건너뜀 N개')
-// 2.6: 결과 최상단 '코치 총평'(✅ 좋은 점 / ⚠️ 나쁜 점 / 🎯 다음 연습 포인트) + '분석 대상: 가까운 선수 1명' + 발 검출률 <40% 경고·정밀 재분석 버튼,
+// 2.6: 결과 최상단 '코치 총평'(✅ 좋은 점 / ⚠️ 나쁜 점 / 🎯 다음 연습 포인트) + '분석 대상: 가까운 선수 1명' + 발 검출률 <40% 경고·재분석 버튼,
 //       기존 숫자 타일은 '상세 수치 보기' 토글로 접기(기본 접힘).
 // 2.7: '상황별 코칭' — 집중 보기(영상 바로 아래)와 결과 화면에 가로 스크롤 상황 칩 8종 + 득점/실점 토글.
 //       칩을 탭하면 '측정된 내 발 데이터 + 전술 정석(tactics_data.js)'을 합친 코칭 카드 표시 · 이 순간 메모 저장(타임라인 핀·요약과 함께 localStorage)
@@ -42,7 +42,7 @@ const S = {
   busy: false, scanCancel: false, runCancel: false,
   playing: false, curT: 0, raf: 0,
   savedOnly: false, recordKey: null, tagSel: -1,
-  model: "lite", candExpanded: false, focusOpen: false,   // 2.4: 기본(빠름) 모델 · 전체 후보 펼침 · 집중 보기 전체 화면
+  model: "full", candExpanded: false, focusOpen: false,   // 2026-12-23: 정밀(full) 단일 모델 · 전체 후보 펼침 · 집중 보기 전체 화면
   seekTimeoutMs: 0,  // 2.5: 0 이면 pose.js 기본 12000ms — 자동 검증에서만 짧게 조절
   focusTouched: false,   // 2.8: 집중 보기에서 사용자가 시각을 옮겼는지(로드 직후 자동 시작 시각 재고정용)
   metricsOpen: false, coachResult: null,  // 2.6: 상세 수치 펼침(기본 접힘) · 마지막 코치 총평
@@ -166,7 +166,7 @@ function resetAll() {
   const accR = $("mtCalibAcc"); if (accR) accR.open = false;
   S.candExpanded = false; S.lastFail = null;
   if (S.focusOpen) closeFocus(true);
-  hideFailHelp(); setModel("lite");
+  hideFailHelp(); setModel("full");
   $("mtScanBtn").disabled = true; $("mtScanEst").textContent = "–";
   $("mtRunMsg").textContent = ""; $("mtRunMsg").className = "msg";
   $("mtFileMsg").textContent = ""; $("mtFileMsg").className = "msg";
@@ -589,7 +589,7 @@ function bindCalibCanvas() {
 }
 
 // ── 2단계: 정밀 분석 ────────────────────────────────────────────────────────
-function modelLabel(m) { return m === "full" ? "정밀(풀) 모델" : "기본 모델"; }
+function modelLabel(m) { return "정밀(풀) 모델"; }   // 2026-12-23: 정밀(full) 단일화 — 저장된 옛 기록도 같은 라벨
 function setRunProgress(i, n) {
   $("mtRunBar").style.width = Math.round(i / n * 100) + "%";
   $("mtRunText").textContent = "2단계 자세 분석 " + Math.round(i / n * 100) + "% (" + i + "/" + n + " 프레임 · " + RUN_FPS + "fps · " + modelLabel(S.model) + ") · 기기에 따라 수십 초 걸려요";
@@ -599,11 +599,11 @@ function setRunBusy(b) {
   $("mtQuickRunBtn").disabled = b;
   $("mtRunBtn").disabled = b || S.calib.pts.length !== 4;
   $("mtCalibReset").disabled = b || S.calib.pts.length === 0;
-  $("mtRetryFullBtn").disabled = b;
+  $("mtRetrySameBtn").disabled = b;
   $("mtRetryLongestBtn").disabled = b;
   $("mtScanBtn").disabled = b ? true : !S.info;
 }
-// 2.4: 실패 안내 + 원클릭 재시도 (정밀(풀) 모델 다시 분석 · 가장 긴 다른 랠리 바로 해보기)
+// 2.4: 실패 안내 + 원클릭 재시도 (같은 구간 다시 분석 · 가장 긴 다른 랠리 바로 해보기)
 function hideFailHelp() {
   const w = $("mtFailWhy"), r = $("mtRetryRow");
   if (w) { w.hidden = true; w.textContent = ""; }
@@ -622,7 +622,7 @@ function showRetryHelp(why) {
   $("mtFailWhy").textContent = why || "";
   $("mtFailWhy").hidden = !why;
   $("mtRetryRow").hidden = false;
-  $("mtRetryFullBtn").hidden = false;
+  $("mtRetrySameBtn").hidden = false;
   $("mtRetryLongestBtn").hidden = !longestOtherCandidate();
 }
 function showLowDetectHelp(m, res) {
@@ -632,7 +632,7 @@ function showLowDetectHelp(m, res) {
   if (dur < 3) parts.push("짧은 구간(" + dur.toFixed(1) + "초)");
   parts.push("가림");
   const why = "왜 낮았나: " + parts.join(" · ") + " 중 하나일 수 있어요. 발 검출 " + m.nOk + "/" + m.N + " (" + pct + "%) · " +
-    modelLabel(res && res.model) + " · 구간 " + dur.toFixed(1) + "초. 정밀(풀) 모델로 다시 분석하거나 가장 긴 다른 랠리 구간을 바로 해보세요.";
+    modelLabel(res && res.model) + " · 구간 " + dur.toFixed(1) + "초. 카메라에 더 가까운 랠리 구간을 골라 다시 분석해 보세요.";
   showRetryHelp(why);
 }
 
@@ -704,7 +704,7 @@ async function runPrecise(skipCalib) {
       const emsg = (e && e.message) ? e.message : String(e);
       runMsg("2단계 정밀 분석 실패 · " + (S.name || "선택한 영상") + " · " + fmtMb(S.sizeBytes) + " — " + emsg, true);
       showDiag(diagBlock("2단계 정밀 분석", S.name, S.sizeBytes, S.mime, S.native, e), "run");
-      showRetryHelp("정밀(풀) 모델로 다시 분석하거나 가장 긴 다른 랠리 구간을 바로 해보세요.");
+      showRetryHelp("같은 구간을 다시 분석하거나 가장 긴 다른 랠리 구간을 바로해 보세요.");
     }
   } finally {
     S.busy = false;
@@ -767,7 +767,7 @@ function renderCoachSummary(r, sum) {
   const lc = $("mtLowConf");
   if (sum.lowConf) {
     lc.hidden = false;
-    $("mtLowConfText").textContent = "⚠️ 발 검출률 낮음 (" + sum.pct + "%) — 이 구간의 수치는 참고만 하세요. 정밀(풀) 모델로 다시 돌리거나 더 가까운 구간을 골라 보세요.";
+    $("mtLowConfText").textContent = "⚠️ 발 검출률 낮음 (" + sum.pct + "%) — 이 구간의 수치는 참고만 하세요. 카메라에 더 가까운 구간을 골라 다시 분석해 보세요.";
     const btn = $("mtLowConfRetryBtn");
     if (btn) btn.hidden = !!r.savedOnly || !S.info;
   } else {
@@ -1668,7 +1668,7 @@ function buildSummaryRecord() {
   const r = S.result, m = r.metrics, t0 = r.t0;
   const pts = (S.track && S.track.points) ? S.track.points.filter(p => p.ok) : [];
   return {
-    ts: Date.now(), v: 1, dur: rnd(r.t1 - r.t0), fps: r.fps, N: r.N, nOk: r.nOk, model: r.model || "lite",
+    ts: Date.now(), v: 1, dur: rnd(r.t1 - r.t0), fps: r.fps, N: r.N, nOk: r.nOk, model: "full",
     calibrated: r.calibrated, mode: r.mode, side: r.metrics.side || null, W: r.W,
     metrics: {
       unit: m.unit, W: m.W, L: m.L, U: m.U, home: { x: rnd(m.home.x), y: rnd(m.home.y) },
@@ -1697,7 +1697,7 @@ function recordToResult(rec) {
   const points = (rec.track || []).map(a => ({ t: a[0], ok: true, x: a[1], y: a[2] }));
   const track = { calibrated: !!rec.calibrated, mode: rec.mode, unit: rec.calibrated ? "m" : "%", W: m.W, L: m.L, points: points };
   return {
-    ts: rec.ts, calibrated: !!rec.calibrated, mode: rec.mode, model: rec.model || "lite", t0: 0, t1: rec.dur, fps: rec.fps, W: rec.W, H: 0,
+    ts: rec.ts, calibrated: !!rec.calibrated, mode: rec.mode, model: "full", t0: 0, t1: rec.dur, fps: rec.fps, W: rec.W, H: 0,
     N: rec.N, nOk: rec.nOk, metrics: m,
     tags: { segments: segs, counts: {}, splitSteps: 0, fastStarts: 0, splitRatio: null },
     advice: rec.advice || [], savedOnly: true, record: rec, memos: rec.memos || []
@@ -1753,7 +1753,7 @@ function loadRecord(key) {
   try { $("mtResult").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { /* ignore */ }
 }
 
-// 2.4: 모드(단식 / 복식 듀스·애드) · 모델(기본/정밀) 칩과 아코디언 안의 기존 캘리브레이션 컨트롤을 한 상태로 동기화
+// 2.4: 모드(단식 / 복식 듀스·애드) 칩과 아코디언 안의 기존 캘리브레이션 컨트롤을 한 상태로 동기화
 function syncModeUI() {
   const mode = S.calib.mode === "singles" ? "singles" : "doubles";
   const side = S.calib.side === "ad" ? "ad" : "deuce";
@@ -1781,11 +1781,8 @@ function setMode(mode, side) {
   if ($("mtCalibAcc") && $("mtCalibAcc").open) renderCalib();
 }
 function setModel(m) {
-  S.model = m === "full" ? "full" : "lite";
-  document.querySelectorAll("#mtModelSeg button").forEach(b => {
-    const on = b.getAttribute("data-model") === S.model;
-    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
-  });
+  // 2026-12-23: 정밀(full) 모델 단일화 — 선택지 없이 항상 full (인자는 옛 호출부 호환용, 무시)
+  S.model = "full";
 }
 function openCalibAccordion() {
   const acc = $("mtCalibAcc");
@@ -1821,15 +1818,9 @@ function bind() {
     const sd = m === "singles" ? S.calib.side : (b.getAttribute("data-side") === "ad" ? "ad" : "deuce");
     setMode(m, sd);
   });
-  $("mtModelSeg").addEventListener("click", e => {
-    const b = e.target.closest ? e.target.closest("button") : null;
-    if (!b) return;
-    setModel(b.getAttribute("data-model"));
-  });
   $("mtQuickRunBtn").addEventListener("click", () => runPrecise(true));
-  $("mtRetryFullBtn").addEventListener("click", () => {
+  $("mtRetrySameBtn").addEventListener("click", () => {
     if (S.busy || !S.info) return;
-    setModel("full");
     runPrecise(true);
   });
   $("mtRetryLongestBtn").addEventListener("click", () => {
@@ -1871,7 +1862,6 @@ function bind() {
   $("mtMetricsToggle").addEventListener("click", () => { S.metricsOpen = !S.metricsOpen; renderMetricsToggle(); });
   $("mtLowConfRetryBtn").addEventListener("click", () => {
     if (S.busy || !S.info) return;
-    setModel("full");
     runPrecise(true);
   });
   $("mtRunCancel").addEventListener("click", () => { S.runCancel = true; $("mtRunText").textContent = "분석을 멈추는 중…"; });

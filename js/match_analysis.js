@@ -818,10 +818,10 @@ export function coachSummary(m, tags, opts) {
   if (lowConf) {
     if (!good.length) good.push({
       title: "판단 보류 — 강점을 단정하기 어려워요",
-      line: "발 검출률이 " + pct + "%(" + nOk + "/" + N + "프레임)로 낮아 좋은 점을 확정하지 않아요. 정밀(풀) 모델이나 더 가까운 구간으로 다시 분석해 보세요.",
+      line: "발 검출률이 " + pct + "%(" + nOk + "/" + N + "프레임)로 낮아 좋은 점을 확정하지 않아요. 카메라에 더 가까운 구간으로 다시 분석해 보세요.",
       basis: "기준 40% 미만 · 검출된 " + nOk + "프레임만으로 계산"
     });
-    drills.unshift("정밀(풀) 모델로 다시 분석하거나 카메라에 더 가까운 랠리 구간(5~15초)을 골라 다시 분석하기.");
+    drills.unshift("카메라에 더 가까운 랠리 구간(5~15초)을 골라 다시 분석하기.");
   }
   if (!bad.length) bad.push({
     title: "측정된 범위에서 뚜렷한 약점은 보이지 않아요",
@@ -837,7 +837,7 @@ export function coachSummary(m, tags, opts) {
     target: "가까운 선수 1명", lowConf: lowConf, okRatio: ratio, pct: pct, nOk: nOk, N: N,
     good: good.slice(0, 2), bad: bad.slice(0, 3), drills: drills.slice(0, 2),
     note: lowConf
-      ? "발 검출률이 40% 미만이라 좋은 점·나쁜 점은 '참고' 수준이며 단정하지 않았어요(판단 보류). 정밀(풀) 모델로 다시 분석하면 더 믿을 수 있어요."
+      ? "발 검출률이 40% 미만이라 좋은 점·나쁜 점은 '참고' 수준이며 단정하지 않았어요(판단 보류). 카메라에 더 가까운 구간으로 다시 분석하면 더 믿을 수 있어요."
       : "모든 항목은 이 구간에서 측정된 발 위치·이동 수치에만 근거합니다. 공·상대는 분석하지 않아요."
   };
 }
@@ -910,8 +910,8 @@ export function buildCommentary(result) {
   let concl;
   if (lowConf) {
     concl = { key: "lowconf", title: "발 검출률이 낮아 참고용이에요",
-      text: "발 검출률 " + pct + "%(기준 40% 미만) — 수치는 참고만 하고, 정밀(풀) 모델이나 더 가까운 구간으로 다시 분석해 보세요.",
-      drill: "정밀(풀) 모델로 다시 분석하거나 카메라에 더 가까운 5~15초 구간을 골라 다시 분석하기." };
+      text: "발 검출률 " + pct + "%(기준 40% 미만) — 수치는 참고만 하고, 카메라에 더 가까운 구간으로 다시 분석해 보세요.",
+      drill: "카메라에 더 가까운 5~15초 구간을 골라 다시 분석하기." };
   } else if (rec && recPct < 50) {
     concl = { key: "recover", title: "타구 후 중앙 복귀가 가장 먼저예요",
       text: "중앙 회복률 " + recPct + "%(기준 50% 미만) — 이동한 뒤 " + place + "까지 반걸음 더 돌아오세요.",

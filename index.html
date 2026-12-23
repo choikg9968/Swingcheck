@@ -109,17 +109,12 @@
         <span class="file-sub" id="fileSub">휴대폰 갤러리에서 고르기</span>
       </label>
       <div class="msg" id="fileMsg" aria-live="polite"></div>
-      <label class="precise-row" for="preciseToggle">
-        <input type="checkbox" id="preciseToggle">
-        <span class="precise-text"><b>정밀 모드</b> <span class="tiny">30fps · 풀 모델 — 시간이 더 걸려요</span></span>
-      </label>
-      <p class="precise-est" id="preciseEst" hidden></p>
-      <button type="button" class="primary" id="runBtn" disabled>분석 시작</button>
+      <button type="button" class="primary" id="runBtn" disabled>정밀 분석 시작</button>
       <div class="progress" id="progressWrap" hidden>
         <div class="bar"><i id="progressBar"></i></div>
         <div class="progress-text" id="progressText"></div>
       </div>
-      <p class="tiny">모델이 이 페이지 안에 들어 있어 인터넷 없이 동작해요. 분석 중에는 화면을 켜 둔 채 기다려 주세요.</p>
+      <p class="tiny"><b>정밀(full) 모델</b>로 분석해요(30fps · 긴 영상은 동작 주변을 다시 읽음). 모델이 이 페이지 안에 들어 있어 인터넷 없이 동작해요. 분석 중에는 화면을 켜 둔 채 기다려 주세요.</p>
     </section>
 
     <section class="card error-card" id="errorCard" hidden>
@@ -433,11 +428,8 @@
         </div>
         <div class="mt-opt-line">
           <span class="mini-label">모델</span>
-          <div class="seg" id="mtModelSeg" role="group" aria-label="자세 분석 모델">
-            <button type="button" data-model="lite" class="on" aria-pressed="true">기본(빠름)</button>
-            <button type="button" data-model="full" aria-pressed="false">정밀(풀)</button>
-          </div>
-          <span class="tiny mt-opt-help">정밀(풀) — 원거리 방송 화면 발 검출에 유리 · 느림</span>
+          <span class="mt-model-fixed" id="mtModelFixed">정밀(풀) 모델</span>
+          <span class="tiny mt-opt-help">항상 정밀(풀) 모델로 분석해요 — 원거리 방송 화면 발 검출에 유리</span>
         </div>
       </div>
       <button type="button" class="primary mt-quickrun" id="mtQuickRunBtn">선택 구간 바로 분석</button>
@@ -449,7 +441,7 @@
       <div class="msg" id="mtRunMsg" aria-live="polite"></div>
       <p class="mt-fail-why" id="mtFailWhy" hidden></p>
       <div class="mt-retry-row" id="mtRetryRow" hidden>
-        <button type="button" class="ghost small mt-retry" id="mtRetryFullBtn">정밀(풀) 모델로 다시 분석</button>
+        <button type="button" class="ghost small mt-retry" id="mtRetrySameBtn">같은 구간 다시 분석</button>
         <button type="button" class="ghost small mt-retry" id="mtRetryLongestBtn">가장 긴 다른 랠리 구간 바로 해보기</button>
       </div>
       <div class="msg diag" id="mtRunDiag" aria-live="polite" hidden></div>
@@ -499,7 +491,7 @@
         <div class="mt-target-line" id="mtTargetLine">가까운 선수 1명 · 발 움직임 해설 (공 추적 미포함)</div>
         <div class="mt-lowconf" id="mtLowConf" role="alert" hidden>
           <div class="mt-lowconf-text" id="mtLowConfText"></div>
-          <button type="button" class="ghost small mt-lowconf-retry" id="mtLowConfRetryBtn">정밀(풀) 모델로 다시 분석</button>
+          <button type="button" class="ghost small mt-lowconf-retry" id="mtLowConfRetryBtn">이 구간 다시 분석</button>
         </div>
         <h2 class="mt-coach-head">코치 총평</h2>
         <div class="mt-coach-block good" id="mtCoachGood"></div>

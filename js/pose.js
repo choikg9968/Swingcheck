@@ -3,40 +3,40 @@
 // 일반 웹 페이지처럼 ES 모듈 import 와 fetch 로 파일을 읽는다(외부 네트워크 없음).
 //  - ES 모듈: ./vendor/vision_bundle.mjs (mediapipe tasks-vision 0.10.21 원본)
 //  - wasm: FilesetResolver.forVisionTasks("./vendor") → ./vendor/vision_wasm_internal.js · .wasm
-//  - 모델: fetch("./models/pose_landmarker_lite.task") → baseOptions.modelAssetBuffer
+//  - 모델: fetch("./models/pose_landmarker_full.task") → baseOptions.modelAssetBuffer
+//  - 2026-12-23: 정밀(풀) 모델 단일화 — 기본(lite) 모드 제거. 모든 분석은 항상 full 모델로만 돈다.
 // 영상 파일은 이 기기 안에서만 읽는다(업로드 없음).
 //
-// 2026-12-23: 10초 상한 제거 — 영상 길이에 따라 적응 fps(프레임 예산 270/정밀 750)로 전 영상을 훑고,
+// 2026-12-23: 10초 상한 제거 — 영상 길이에 따라 적응 fps(프레임 예산 750)로 전 영상을 훑고,
 //  긴 영상(fps<12)은 후보 스윙 주변(±1.25초)만 20fps로 다시 샘플해 합친다.
 import { findSwingCandidates } from "./impact.js";
 
 const VENDOR = "./vendor";
 const MODELS = {
-  lite: "./models/pose_landmarker_lite.task",
   full: "./models/pose_landmarker_full.task"
 };
 
 export const PRECISE_FPS = 30;
 export const MAX_ANALYSIS_DUR = 240;   // 초 — 4분(10초·30초·60초·2분+ 모두 수용)
-export const COARSE_BUDGET = 270;       // 일반 모드 전체 프레임 예산
+export const PRECISE_BUDGET = 750;      // 정밀(풀) 모델 전체 프레임 예산
 
 export const REFINE_FPS = 20;
 export const REFINE_HALF_S = 1.25;
 export const REFINE_MAX_CANDS = 5;
 
-// 영상 길이 → 적응 fps(0.5 단위). 짧은 영상은 지금까지과 같은 15~20fps(정밀 30fps),
-// 긴 영상은 프레임 예산 안으로 낮춰 모바일 CPU·메모리를 지키고, 후보 주변은 따로 정밀하게 읽는다.
-export function adaptiveFpsFor(dur, precise) {
+// 영상 길이 → 적응 fps(0.5 단위). 항상 정밀(풀) 모델 기준: 최대 30fps, 프레임 예산 750.
+// 긴 영상은 예산 안으로 낮춰 모바일 CPU·메모리를 지키고, 후보 주변은 따로 20fps로 다시 읽는다.
+export function adaptiveFpsFor(dur) {
   const d = Number(dur) > 0 ? Number(dur) : 10;
-  const cap = precise ? PRECISE_FPS : (d <= 5 ? 20 : 15);
-  const budget = precise ? 750 : COARSE_BUDGET;
+  const cap = PRECISE_FPS;
+  const budget = PRECISE_BUDGET;
   let f = Math.floor((budget / Math.max(0.1, d)) * 2) / 2;
   if (!isFinite(f) || f < 1.5) f = 1.5;
   return Math.min(cap, f);
 }
 export function shouldRefine(coarseFps, dur) { return coarseFps < 12 && dur > 12; }
 
-let landmarks = {}; // variant -> PoseLandmarker
+let landmarks = {}; // "full" -> PoseLandmarker (정밀 단일 모델)
 let tsNext = 0;
 
 function abs(u) { return new URL(u, location.href).href; }
@@ -49,12 +49,11 @@ export function webglAvailable() {
   } catch (e) { return false; }
 }
 
-export async function loadModel(onStatus, variant) {
-  const v = variant === "full" ? "full" : "lite";
+export async function loadModel(onStatus) {
+  // 2026-12-23: 정밀(full) 모델 단일화 — variant 인자는 더 이상 받지 않고 항상 full 모델을 쓴다.
+  const v = "full";
   if (landmarks[v]) return landmarks[v];
-  if (onStatus) onStatus(v === "full"
-    ? "정밀 모드 — 풀 모델을 준비하는 중… (처음 한 번만 시간이 걸려요)"
-    : "분석 모델을 준비하는 중… (처음 한 번만 시간이 걸려요)");
+  if (onStatus) onStatus("풀 모델을 준비하는 중… (처음 한 번만 시간이 걸려요)");
 
   let mod;
   try {
@@ -231,12 +230,12 @@ export function probeVideoUrl(url) {
 }
 
 // fps(적응: 12~30fps)로 고정 간격 프레임을 뽑는다. 반환 {frames:[{t,lm,wlm}], W, H, duration, fps, model, coarseFps, refined}
-// opts.model: "lite"(기본, 빠름) | "full"(정밀 모드)
+// 2026-12-23: 정밀(full) 모델 단일화 — opts.model 은 무시하고 항상 full 로 분석한다.
 // opts.hand / opts.stroke: 긴 영상 정밀 재샘플(refine)의 후보 검출에 쓴다.
 export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   const o = opts || {};
-  const variant = o.model === "full" ? "full" : "lite";
-  const lm = await loadModel(onStatus, variant);
+  const variant = "full";
+  const lm = await loadModel(onStatus);
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
   const url = URL.createObjectURL(file);
@@ -249,7 +248,7 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   if (!(dur > 0.3)) throw new Error("영상 길이를 읽지 못했습니다(" + dur + "초).");
   if (dur > MAX_ANALYSIS_DUR) throw new Error("영상이 " + dur.toFixed(0) + "초입니다. " + Math.round(MAX_ANALYSIS_DUR / 60) + "분 이내 영상만 분석할 수 있어요.");
   // 성능을 고려해 적응 fps — 5초 이하 20fps, 그 이상 15fps에서 길이에 따라 점점 낮춘다.
-  const useFps = fps || adaptiveFpsFor(dur, variant === "full");
+  const useFps = fps || adaptiveFpsFor(dur);
   const n = Math.max(2, Math.floor(dur * useFps));
   const frames = [];
   const base = tsNext;
@@ -326,8 +325,8 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
 // opts.isCancelled()가 true면 err.code = "cancelled" 로 중단한다.
 export async function extractRange(videoEl, start, end, fps, onProgress, opts) {
   const o = opts || {};
-  const variant = o.model === "full" ? "full" : "lite";
-  const lm = await loadModel(o.onStatus, variant);
+  const variant = "full";
+  const lm = await loadModel(o.onStatus);
   const v = videoEl;
   if (!v || !(v.duration > 0.3)) throw new Error("영상 길이를 읽지 못했습니다.");
   const dur = v.duration;

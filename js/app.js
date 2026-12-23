@@ -19,12 +19,12 @@ let player = null;
 const state = {
   stroke: "fh", hand: "R",
   file: null, video: null,
-  frames: null, rawFrames: null, W: 0, H: 0, fps: 15, duration: 0, model: "lite",
+  frames: null, rawFrames: null, W: 0, H: 0, fps: 15, duration: 0, model: "full",
   analysis: null, report: null, values: null,
   impactOverride: null, recordKey: null,
   detection: null, candidates: [], candidate: 0, candScores: {}, candWins: {},
   coarseFps: 0, refined: null, autoAnalyzed: 0,
-  precise: false, busy: false,
+  precise: true, busy: false,   // 2026-12-23: 정밀(full) 단일화 — 항상 정밀 모델
   stdCache: {}
 };
 
@@ -42,24 +42,16 @@ function autoAnalyzeEach() {
   return { scores: out, wins: wins };
 }
 
-// ---- 정밀 모드(풀 모델·적응 fps) 예상 소요 ----
+// ---- 정밀(full) 모델·적응 fps 예상 소요 (2026-12-23: 기본 모드 제거로 항상 정밀) ----
 function preciseEstimate(dur) {
   const d = dur > 0 ? dur : 10;
-  const fullFps = adaptiveFpsFor(d, true), liteFps = adaptiveFpsFor(d, false);
+  const fullFps = adaptiveFpsFor(d);
   const frames = Math.max(2, Math.floor(d * fullFps));
   const base = frames * 0.34; // 프레임당 대략 0.34초(풀 모델, 실측 0.31 + 모델 로드)
   const lo = Math.max(10, base * 0.6), hi = Math.max(20, base * 1.6);
   const fmt = s => s >= 90 ? Math.round(s / 60) + "분" : Math.max(5, Math.round(s / 5) * 5) + "초";
-  return { frames: frames, liteFps: liteFps, fullFps: fullFps, lo: lo, hi: hi,
-    text: "정밀 모드: " + fullFps + "fps로 " + frames + "프레임 · 예상 " + fmt(lo) + "~" + fmt(hi) + " (일반 모드는 " + liteFps + "fps로 먼저 훑고 긴 영상은 동작 주변만 정밀 재샘플)" };
-}
-function syncPreciseUI() {
-  const box = $("preciseEst"), t = $("preciseToggle");
-  if (t) state.precise = !!t.checked;
-  if (!box) return;
-  if (!state.precise || !state.video) { box.hidden = true; box.textContent = ""; return; }
-  box.textContent = preciseEstimate(state.video.duration).text;
-  box.hidden = false;
+  return { frames: frames, fullFps: fullFps, lo: lo, hi: hi,
+    text: "정밀(full) 분석: " + fullFps + "fps로 " + frames + "프레임 · 예상 " + fmt(lo) + "~" + fmt(hi) };
 }
 
 function escapeHtml(s) {
@@ -132,7 +124,7 @@ function invalidateAnalysis() {
   state.impactOverride = null; state.recordKey = null; state.detection = null;
   state.candidates = []; state.candidate = 0; state.candScores = {}; state.candWins = {};
   state.coarseFps = 0; state.refined = null; state.autoAnalyzed = 0;
-  state.duration = 0; state.fps = 15; state.model = "lite";
+  state.duration = 0; state.fps = 15; state.model = "full";
   if (player) player.reset();
   $("resultSection").hidden = true;
   $("detectBlock").hidden = true;
@@ -196,11 +188,10 @@ async function onFilePicked() {
       return;
     }
     state.file = file; state.video = info;
-    const liteFps = adaptiveFpsFor(info.duration, false);
+    const fullFps = adaptiveFpsFor(info.duration);
     $("fileText").textContent = file.name && file.name.length > 26 ? file.name.slice(0, 24) + "…" : (file.name || "선택한 영상");
-    $("fileSub").textContent = info.duration.toFixed(1) + "초 · " + (info.width || "?") + "×" + (info.height || "?") + " · 적응 " + liteFps + "fps" + (info.duration > 10 ? " · 다중 동작 자동 추출" : "");
+    $("fileSub").textContent = info.duration.toFixed(1) + "초 · " + (info.width || "?") + "×" + (info.height || "?") + " · 정밀 " + fullFps + "fps" + (info.duration > 10 ? " · 다중 동작 자동 추출" : "");
     $("runBtn").disabled = false;
-    syncPreciseUI();
   } catch (e) {
     if (seq !== probeSeq) return;
     $("fileMsg").textContent = (e && e.message) ? e.message : "영상을 열지 못했어요.";
@@ -256,12 +247,12 @@ async function runAnalysis() {
   state.busy = true;
   $("runBtn").disabled = true; $("errorCard").hidden = true; $("resultSection").hidden = true;
   $("detectBlock").hidden = true;
-  const precise = state.precise;
-  const tag = precise ? "정밀 모드 · " : "";
+  // 2026-12-23: 정밀(full) 모델 단일화 — 선택 없이 항상 풀 모델로 분석한다.
+  const tag = "정밀(full) 분석 · ";
   setProgress(0.02, tag + "분석 모델을 준비하는 중…");
   let modelOk = false;
   try {
-    await loadModel(t => { if (t) setProgress(0.02, tag + t); }, precise ? "full" : "lite");
+    await loadModel(t => { if (t) setProgress(0.02, tag + t); });
     modelOk = true;
   } catch (e) {
     state.busy = false; $("runBtn").disabled = false; clearProgress();
@@ -273,7 +264,7 @@ async function runAnalysis() {
     setProgress(0.05, tag + "영상 프레임을 분석하는 중…");
     const res = await extractFrames(state.file, null, (i, n) => {
       setProgress(0.05 + 0.95 * i / n, tag + "프레임 분석 중 " + Math.round(i / n * 100) + "% (" + i + "/" + n + ") · 기기에 따라 30초~몇 분 걸릴 수 있어요");
-    }, null, { model: precise ? "full" : "lite", hand: state.hand, stroke: state.stroke, refine: true });
+    }, null, { hand: state.hand, stroke: state.stroke, refine: true });
     // 좌표 지터를 줄인 프레임으로 검출·측정한다(원본은 보관: 지터 비교·진단용)
     state.rawFrames = res.frames;
     state.frames = smoothFrames(res.frames);
@@ -793,7 +784,6 @@ function bind() {
   });
   $("fileInput").addEventListener("change", onFilePicked);
   $("runBtn").addEventListener("click", runAnalysis);
-  $("preciseToggle").addEventListener("change", syncPreciseUI);
   $("blockPickBtn").addEventListener("click", () => {
     try { $("fileInput").click(); } catch (e) { /* ignore */ }
   });
@@ -828,7 +818,6 @@ function bind() {
     $("fileInput").value = ""; $("fileText").textContent = "영상 선택"; $("fileSub").textContent = "휴대폰 갤러리에서 고르기";
     $("fileMsg").textContent = ""; $("runBtn").disabled = true;
     $("resultSection").hidden = true;
-    syncPreciseUI();
     try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
   });
   window.addEventListener("resize", () => {
@@ -850,7 +839,6 @@ async function boot() {
   if (player && player.setAnchorHandler) player.setAnchorHandler(t => applyImpactTime(t));
   if (player && player.setAnchorResetHandler) player.setAnchorResetHandler(() => resetImpactAuto());
   bind();
-  syncPreciseUI();
   renderHistory();
   $("stdBadgeTop").textContent = badgeOf(state.stroke);
   $("stdBadgeTop").classList.toggle("synth", motionSourceOf(state.stroke) !== "measured");
@@ -867,7 +855,7 @@ window.__swingTest = {
     state.rawFrames = frames;
     state.frames = smoothFrames(frames);
     state.W = W; state.H = H; state.fps = o.fps || Math.round(1 / Math.max(1e-6, dt));
-    state.duration = dur; state.model = o.model || "lite";
+    state.duration = dur; state.model = "full";
     if (o.stroke && STANDARD[o.stroke]) { state.stroke = o.stroke; syncStrokeUI(); }
     if (o.hand === "L" || o.hand === "R") { state.hand = o.hand; syncHandUI(); }
     state.file = { name: o.name || "test.mp4" };
@@ -889,7 +877,7 @@ window.__swingTest = {
       stroke: state.stroke, hand: state.hand, model: state.model, fps: state.fps, duration: state.duration,
       W: state.W, H: state.H, blocked: $("detectBlock").hidden === false,
       fileDur: state.video ? state.video.duration : null, fileW: state.video ? state.video.width : null,
-      fileH: state.video ? state.video.height : null, precise: state.precise,
+      fileH: state.video ? state.video.height : null, precise: true,
       detection: state.detection, candidates: state.candidates, candidate: state.candidate,
       candScores: state.candScores, candWins: state.candWins, autoAnalyzed: state.autoAnalyzed,
       coarseFps: state.coarseFps, refined: state.refined, multi: (state.candidates || []).length > 1,
