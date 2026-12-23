@@ -1599,6 +1599,7 @@ function jumpRegionTo(r) {
   // (그 지역 결과는 지도 + 카카오 실시간 목록에 뜬다.)
   state.courts.q = ""; state.shops.q = ""; state.coach.q = "";
   // 다른 지역의 실시간 결과가 새 지역 목록에 잠시라도 남지 않도록 비운다.
+  kk.searchSeq++;   // 진행 중이던 옛 지역 검색 결과는 버린다(늦게 도착해도 새 지역 목록을 덮지 않게)
   kk.liveByTab = { courts: [], coach: [], shops: [] };
   kk.liveStatus = { courts: "", coach: "", shops: "" };
   kk.liveStatus[state.tab] = "주변 검색 중…";
@@ -1715,6 +1716,7 @@ function isTennisPlace(p, tab) {
 //  주소의 행정구역이 정확히 그 지역인 결과(지역 내)와 아니면서 가까운 결과(인근 지역)를 나눠 담는다.
 //  정확 일치가 적을 때만(또는 '이 지역 검색'을 누르거나 지도를 옮겼을 때만) 인근 지역을 보충 질의한다.
 const LIVE_NEAR_MIN_EXACT = 5;
+const NEAR_SUPPLEMENT_KM = 60;
 function isPannedFromRegion(r) {
   if (!r || r.lat == null || kk.status !== "ready" || !kk.map) return false;
   try {
@@ -1772,6 +1774,8 @@ function runAreaSearch(opts) {
   const keywords = LIVE_KEYWORDS[tab].slice();
   const regionMode = regionSearchMode();
   const collected = [];
+  const suppIds = new Set();      // 인근 지역 보충 질의에서 온 장소 id
+  let supCtr = null;              // 보충 질의 기준점
   let finished = false;
   let hadError = false;
 
@@ -1781,7 +1785,15 @@ function runAreaSearch(opts) {
     clearTimeout(safety);
     kk.searching = false;
     setAreaSearchBusy(false);
-    if (seq !== kk.searchSeq) return;
+    if (seq !== kk.searchSeq) {
+      // 지역을 새로 옮겨 이전 검색 결과는 버린다 — 대기 중인 새 검색이 있으면 이어서 실행한다.
+      if (kk.searchPending) {
+        const p0 = kk.searchPending;
+        kk.searchPending = null;
+        scheduleAreaSearch({ force: !!p0.force, debounce: 60 });
+      }
+      return;
+    }
     if (state.tab === tab) {
       const cleaned = [];
       const seen = new Set();
@@ -1801,6 +1813,8 @@ function runAreaSearch(opts) {
         if (nname) seenNames.add(nname + "|" + Math.round(lat * 200) + "," + Math.round(lng * 200));
         if (isVerifiedDuplicate(lat, lng, p.place_name, tab)) { dupN++; return; }
         const inRegion = regionMode ? placeInRegionTokens(p.address_name, p.road_address_name, p.place_name, regionMode.tokens) : true;
+        // 인근 지역 보충 결과가 보충 기준점에서 60km 바깥이면 '인근'이라 부르지 않는다.
+        if (regionMode && !inRegion && suppIds.has(pid) && supCtr && haversine(supCtr.lat, supCtr.lng, lat, lng) > NEAR_SUPPLEMENT_KM) return;
         cleaned.push({
           id: "live-" + pid, pid: pid, tab: tab,
           name: p.place_name || "이름 없음",
@@ -1853,7 +1867,10 @@ function runAreaSearch(opts) {
         // 실측 services.js(1.1.5): 실패는 onResult("ERROR", null, null) 로 온다(첫 인자가 "ERROR").
         if (data === "ERROR" || status === "ERROR") hadError = true;
         if (status === "OK" && Array.isArray(data)) {
-          data.forEach((p) => collected.push(p));
+          data.forEach((p) => {
+            collected.push(p);
+            if (req.phase === "near") suppIds.add(String(p.id || (Number(p.y).toFixed(5) + "," + Number(p.x).toFixed(5))));
+          });
           // 코트 검색은 다음 페이지까지 받아 최대 30곳, 샵 검색은 키워드 2개 × 1페이지(15+15)
           const wantNext = req.allowPaging && pages < 1 && pagination && pagination.hasNextPage && collected.length < LIVE_MAX;
           if (wantNext) {
@@ -1886,8 +1903,9 @@ function runAreaSearch(opts) {
       // 실측 Kakao Local API: sort=distance 는 x,y(기준 좌표)가 없으면 400 "Required Parameter (x, y)".
       if (hasCtr) nearOpts.location = ctr;
       else nearOpts.location = new kakao.maps.LatLng(regionMode.lat, regionMode.lng);
+      supCtr = hasCtr ? { lat: ctr.getLat(), lng: ctr.getLng() } : { lat: regionMode.lat, lng: regionMode.lng };
       if (sortBy) nearOpts.sort = sortBy;
-      doRequests(keywords.map((kw) => ({ q: kw, allowPaging: false, options: nearOpts })), finish);
+      doRequests(keywords.map((kw) => ({ q: kw, phase: "near", allowPaging: false, options: nearOpts })), finish);
     });
     return;
   }
@@ -2805,6 +2823,7 @@ function applyGeo(lat, lng, kind, label, presetKey, accuracy) {
   state.sortNear = true;
   state.shops.sortNear = true;
   // 다른 기준점의 실시간 결과가 잠시라도 섞여 보이지 않게 비우고 새 기준점에서 검색한다.
+  kk.searchSeq++;   // 진행 중이던 옛 기준점 검색 결과는 버린다
   kk.liveByTab = { courts: [], coach: [], shops: [] };
   kk.liveStatus = { courts: "", coach: "", shops: "" };
   kk.liveStatus[state.tab] = "주변 검색 중…";
