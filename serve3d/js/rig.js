@@ -305,15 +305,18 @@ export const RACKET_DIM = Object.freeze({
   hoopW: 0.250 * (1 / (0.44072 * 1.28)),     // 0.443167 (외곽 폭)
   hoopL: 0.340 * (1 / (0.44072 * 1.28)),     // 0.602707 (외곽 길이)
   tube: 0.0175,                               // 후프·목 빔 반지름
+  // 후프 타원(TorusGeometry 를 scale.y=hoopSY 로 늘림) — 튜브 단면의 y 반지름( tube×hoopSY )까지 보상해
+  // 외곽 폭 0.25 m · 외곽 길이 0.34 m · 전체 길이 0.685 m 가 정확히 맞는다.
+  hoopRX: 0.2040834, hoopRY: 0.2775535, hoopSY: 1.36, hoopCY: 0.9129237,
   gripR0: 0.0315, gripR1: 0.0295,            // 오버그립 아래→위 반지름
   buttH: 0.024, buttR: 0.0345,
   gripTop: 0.336807,                          // 0.190 m — 오버그립 끝(다크 칼라 시작)
   collarEnd: 0.3620, collarR1: 0.0285,
-  bridgeY: 0.688, bridgeBow: 0.012, bridgeHalf: 0.138, bridgeR: 0.0145,
+  bridgeY: 0.692, bridgeBow: 0.010, bridgeHalf: 0.138, bridgeR: 0.0145,
   // V자 목 팔 중심선 [x(±), y] 와이어프레임 — app.js CatmullRom 곡선 제어점과 같은 순서
-  armPts: [[0.0145, 0.3620], [0.0377, 0.4742], [0.0608, 0.5696], [0.0853, 0.6366], [0.1112, 0.6749]],
-  armY0: 0.3620, armY1: 0.6749, armX0: 0.0145, armR0: 0.0190, armR1: 0.0175,
-  armJoin: [0.1335, 0.6950]                    // 곡선 끝(후프 튜브 안쪽, 합류점 접선 방향) — 합류점은 armPts 마지막
+  armPts: [[0.0145, 0.3620], [0.0358, 0.4827], [0.0590, 0.5759], [0.0842, 0.6418], [0.1112, 0.6801]],
+  armY0: 0.3620, armY1: 0.6801, armX0: 0.0145, armR0: 0.0190, armR1: 0.0175,
+  armJoin: [0.1337, 0.7000]                    // 곡선 끝(후프 튜브 안쪽, 합류점 접선 방향) — 합류점은 armPts 마지막
 });
 
 // v3.12: 라켓 표면 반지름 프로파일 (along: 버트캡→헤드 rig 정규화 거리, scale: racketScale)
@@ -338,11 +341,10 @@ export function racketRadiusAt(along, scale, throat) {
     const a = racketArmAt(y);
     return (a.x + a.r) * scale;
   }
-  // 요크 위(브릿지·후프 하단): 타원 후프 중심선 + 빔 반지름
-  const RX = R.hoopW / 2 - R.tube, RY = R.hoopL / 2 - R.tube, CY = R.total - R.hoopL / 2;
-  const dy = (y - CY) / RY;
+  // 요크 위(브릿지·후프 하단): 타원 후프 엔벨로프
+  const dy = (y - R.hoopCY) / R.hoopRY;
   const k = Math.max(0, 1 - dy * dy);
-  return (RX * Math.sqrt(k) + R.tube) * scale;
+  return (R.hoopRX * Math.sqrt(k) + R.tube) * scale;
 }
 
 // v3.12: V자 목 팔 하나의 중심선 반지름 x(y) 와 빔 반지름 r(y) (랙 로컬 y).

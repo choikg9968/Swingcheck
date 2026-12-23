@@ -188,7 +188,7 @@ function taperedTube(curve, radiusAt, tubularSeg, radialSeg) {
 
 // ── v3.12: 스트링 면 — 후프 타원 안쪽 + 목 브릿지 위로만 자른 격자(사각 리본) ─────────
 function buildStringBed(R, RX, RY, CY) {
-  const sRX = RX - 0.010, sRY = RY - 0.010;              // 후프 튜브 안쪽 가장자리에 닻
+  const sRX = RX - 0.012, sRY = RY - 0.014;              // 후프 튜브 안쪽 가장자리에 닻
   const pos = [], idx = [];
   const W = 0.0036;                                       // 스트링 두께(≈2.0 mm)
   const addQuad = (p0, p1, p2, p3) => { const b = pos.length / 3; pos.push(...p0, ...p1, ...p2, ...p3); idx.push(b, b + 1, b + 2, b, b + 2, b + 3); };
@@ -226,7 +226,7 @@ function makeNeonRacket() {
   //        가로 브릿지 + 타원 후프(25×34 cm · 전체 0.685 m) + 브릿지 위 스트링 격자.
   const g = new THREE.Group();
   const R = RACKET_DIM;
-  const RX = R.hoopW / 2 - R.tube, RY = R.hoopL / 2 - R.tube, CY = R.total - R.hoopL / 2;
+  const RX = R.hoopRX, RY = R.hoopRY, CY = R.hoopCY;   // 후프 타원 — 튜브 y 스케일 보정값(외곽 0.25 × 0.34 m · 전체 0.685 m)
   // 매트/새틴 PBR — 장면의 3점 조명을 받아 빔 단면이 또렷하고, 자체 발광(emissive)으로 어느 각도에서도 읽힌다.
   const matFrame = new THREE.MeshStandardMaterial({ color: 0xf2334f, roughness: 0.42, metalness: 0.14, emissive: 0x8c1228, emissiveIntensity: 0.92 });
   const matGrip = new THREE.MeshStandardMaterial({ color: 0xf1eee4, map: overgripTexture(), roughness: 0.86, metalness: 0.02, emissive: 0x4a473f, emissiveIntensity: 0.70 });
@@ -271,9 +271,9 @@ function makeNeonRacket() {
 
   // 4) 타원 후프(25 × 34 cm 외곽) + 옅은 소프트 글로우
   const hoop = new THREE.Mesh(new THREE.TorusGeometry(RX, R.tube, 14, 96), matFrame);
-  hoop.position.y = CY; hoop.scale.set(1, RY / RX, 1); g.add(hoop);
+  hoop.position.y = CY; hoop.scale.set(1, R.hoopSY, 1); g.add(hoop);
   const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, R.tube * 2.0, 8, 72), matRedSoft);
-  hoopGlow.position.y = CY; hoopGlow.scale.set(1, RY / RX, 1); g.add(hoopGlow);
+  hoopGlow.position.y = CY; hoopGlow.scale.set(1, R.hoopSY, 1); g.add(hoopGlow);
 
   // 5) 스트링 — 후프 안 + 브릿지 위로만 (목 창 안으로 새지 않는다)
   const bed = new THREE.Mesh(buildStringBed(R, RX, RY, CY), matString);
@@ -286,7 +286,7 @@ function makeNeonRacket() {
     hoopGlowTube: +(R.tube * 2.0).toFixed(4), filmOpacity: 0, coreColor: "#" + new THREE.Color(0xf2334f).getHexString(),
     haloOpacity_310: 0.50, softOpacity_310: 0.22, filmOpacity_310: 0.14, hoopGlowTube_310: 0.046, haloScale_310: 1.05 };
   // v3.12 실측 치수(검증용) — 로컬 단위와 미터
-  g.userData.dims = { totalLocal: +(R.total).toFixed(4), totalM: +(R.total * 0.5641216).toFixed(4), hoopW_M: +( (RX + R.tube) * 2 * 0.5641216).toFixed(4), hoopL_M: +((RY + R.tube) * 2 * 0.5641216).toFixed(4),
+  g.userData.dims = { totalLocal: +(R.total).toFixed(4), totalM: +(R.total * 0.5641216).toFixed(4), hoopW_M: +((RX + R.tube) * 2 * 0.5641216).toFixed(4), hoopL_M: +((RY + R.tube * R.hoopSY) * 2 * 0.5641216).toFixed(4),
     gripM: +((R.gripTop - R.buttH) * 0.5641216).toFixed(4), hoopCY: +CY.toFixed(4), bridgeY: R.bridgeY, windowBottomY: R.collarEnd, armJoinY: R.armJoin[1] };
   return g;
 }
