@@ -42,6 +42,57 @@ let tsNext = 0;
 function abs(u) { return new URL(u, location.href).href; }
 function errMsg(e) { return (e && e.message) ? e.message : String(e); }
 
+// 2026-12-23: 분석 취소 — opts.isCancelled() / opts.signal.aborted 를 매 프레임·매 청크에서 확인한다.
+function cancelledError() { const e = new Error("사용자가 분석을 취소했습니다."); e.code = "cancelled"; return e; }
+function isCancelledOpt(o) { return !!(o && ((o.isCancelled && o.isCancelled()) || (o.signal && o.signal.aborted))); }
+function checkCancelled(o) { if (isCancelledOpt(o)) throw cancelledError(); }
+function mbStr(n) { return (Math.max(0, Number(n) || 0) / 1048576).toFixed(1); }
+
+// 2026-12-23: 모델·wasm 내려받기 진행률 — ReadableStream + Content-Length 로 실제 받은 바이트를 알린다.
+//  onProgress(gotBytes, totalBytes) · Content-Length 가 없으면(압축·청크) totalBytes=0 → 받은 MB 만 표시.
+//  GitHub Pages 는 gzip 압축본을 보내므로 Content-Length 가 원본 크기보다 작다 → o.expectedBytes(원본 크기)를 알면 그쪽을 분모로 쓴다.
+async function fetchWithProgress(url, onProgress, o, expectedBytes) {
+  checkCancelled(o);
+  let res;
+  try {
+    res = await fetch(url, (o && o.signal) ? { signal: o.signal } : undefined);
+  } catch (e) {
+    if (isCancelledOpt(o) || (e && e.name === "AbortError")) throw cancelledError();
+    throw e;
+  }
+  if (!res.ok) throw new Error("HTTP " + res.status + " (" + url + ")");
+  const len = Number(res.headers.get("content-length")) || 0;
+  const exp = Number(expectedBytes) || 0;
+  const total = (exp > 0 && (!len || len < exp * 0.95)) ? exp : len;
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (onProgress) onProgress(buf.length, total || buf.length);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  try {
+    while (true) {
+      checkCancelled(o);
+      const step = await reader.read();
+      if (step.done) break;
+      if (step.value && step.value.byteLength) { chunks.push(step.value); got += step.value.byteLength; }
+      if (onProgress) onProgress(got, total);
+    }
+  } catch (e) {
+    try { reader.cancel(); } catch (e2) { /* ignore */ }
+    if (isCancelledOpt(o) || (e && e.name === "AbortError")) throw cancelledError();
+    throw e;
+  }
+  const out = new Uint8Array(got);
+  let off = 0;
+  for (let i = 0; i < chunks.length; i++) { out.set(chunks[i], off); off += chunks[i].byteLength; }
+  return out;
+}
+const MODEL_EXPECTED_BYTES = { full: 9398198 };       // pose_landmarker_full.task 원본 크기
+const WASM_EXPECTED_BYTES = 9574032;                  // vision_wasm_internal.wasm 원본 크기
+
 export function webglAvailable() {
   try {
     const c = document.createElement("canvas");
@@ -49,11 +100,15 @@ export function webglAvailable() {
   } catch (e) { return false; }
 }
 
-export async function loadModel(onStatus) {
+export async function loadModel(onStatus, opts) {
   // 2026-12-23: 정밀(full) 모델 단일화 — variant 인자는 더 이상 받지 않고 항상 full 모델을 쓴다.
   const v = "full";
+  const o = opts || {};
   if (landmarks[v]) return landmarks[v];
-  if (onStatus) onStatus("풀 모델을 준비하는 중… (처음 한 번만 시간이 걸려요)");
+  checkCancelled(o);
+  // onStatus(text, frac) — frac(0..1)은 준비 단계(모델·wasm 받기) 내 진행률.
+  const say = (text, frac) => { if (onStatus) onStatus(text, frac); };
+  say("정밀 AI 엔진 불러오는 중…", 0);
 
   let mod;
   try {
@@ -61,6 +116,7 @@ export async function loadModel(onStatus) {
   } catch (e) {
     throw new Error("vision_bundle.mjs 를 불러오지 못했습니다: " + errMsg(e));
   }
+  checkCancelled(o);
   if (!mod || !mod.PoseLandmarker) throw new Error("vision_bundle.mjs 형식이 예상과 다릅니다(PoseLandmarker 없음).");
 
   let fileset, modelBytes;
@@ -69,14 +125,45 @@ export async function loadModel(onStatus) {
     if (!fileset || !fileset.wasmLoaderPath || !fileset.wasmBinaryPath) {
       throw new Error("wasm 경로를 만들지 못했습니다.");
     }
-    const r = await fetch(abs(MODELS[v]));
-    if (!r.ok) throw new Error("모델 파일 HTTP " + r.status + " (" + MODELS[v] + ")");
-    modelBytes = new Uint8Array(await r.arrayBuffer());
+    // 1) 정밀 모델(pose_landmarker_full.task) — 실제 다운로드 % 를 보여 준다. (처음 한 번만 시간이 걸려요)
+    let lastT = 0;
+    say("정밀 AI 모델 받는 중… (약 11MB · 처음 1회)", 0.02);
+    modelBytes = await fetchWithProgress(abs(MODELS[v]), (got, total) => {
+      const now = Date.now();
+      if (now - lastT < 100 && total > 0 && got < total) return;
+      lastT = now;
+      const frac = total > 0 ? Math.min(1, got / total) : Math.min(0.5, got / 12000000);
+      const pct = total > 0 ? Math.min(99, Math.round(got / total * 100)) : 0;
+      say("정밀 AI 모델 받는 중… " + mbStr(got) + (total > 0 ? "/" + mbStr(total) : "") + "MB" +
+        (pct ? " (" + pct + "%)" : "") + " · 처음 1회", 0.02 + frac * 0.6);
+    }, o, MODEL_EXPECTED_BYTES[v]);
     if (!modelBytes.length) throw new Error("모델 파일이 비어 있습니다.");
   } catch (e) {
+    if (e && e.code === "cancelled") throw e;
     throw new Error("내장 자산 로드 실패: " + errMsg(e));
   }
-  if (onStatus) onStatus("포즈 모델을 초기화하는 중…");
+  checkCancelled(o);
+
+  // 2) wasm 엔진 — 스트리밍으로 먼저 받아 진행률을 보여 주고 브라우저 캐시에 올려 둔다.
+  //    (뒤에서 MediaPipe 가 같은 URL 을 요청하면 캐시에서 꺼내 쓴다.) 실패해도 본 로드가 다시 시도한다.
+  try {
+    let lastW = 0;
+    say("AI 엔진(wasm) 받는 중… · 처음 1회", 0.62);
+    await fetchWithProgress(abs(fileset.wasmBinaryPath), (got, total) => {
+      const now = Date.now();
+      if (now - lastW < 100 && total > 0 && got < total) return;
+      lastW = now;
+      const frac = total > 0 ? Math.min(1, got / total) : Math.min(0.5, got / 6000000);
+      const pct = total > 0 ? Math.min(99, Math.round(got / total * 100)) : 0;
+      say("AI 엔진(wasm) 받는 중… " + mbStr(got) + (total > 0 ? "/" + mbStr(total) : "") + "MB" +
+        (pct ? " (" + pct + "%)" : "") + " · 처음 1회", 0.62 + frac * 0.36);
+    }, o, WASM_EXPECTED_BYTES);
+  } catch (e) {
+    if (e && e.code === "cancelled") throw e;
+    // 프리패치 실패는 무시 — 아래 createFromOptions 가 어차피 직접 받는다.
+  }
+  checkCancelled(o);
+  say("포즈 모델 초기화 중…", 0.98);
 
   async function attempt(delegate) {
     return await mod.PoseLandmarker.createFromOptions(fileset, {
@@ -94,7 +181,7 @@ export async function loadModel(onStatus) {
       throw new Error("PoseLandmarker 생성 실패 — GPU: " + errMsg(e1) + " / CPU: " + errMsg(e2));
     }
   }
-  if (onStatus) onStatus("");
+  say("");
   return landmarks[v];
 }
 
@@ -235,7 +322,9 @@ export function probeVideoUrl(url) {
 export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   const o = opts || {};
   const variant = "full";
-  const lm = await loadModel(onStatus);
+  checkCancelled(o);
+  const lm = await loadModel(onStatus, o);
+  checkCancelled(o);
   const v = document.createElement("video");
   v.muted = true; v.playsInline = true; v.preload = "auto";
   const url = URL.createObjectURL(file);
@@ -255,6 +344,7 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   let lastTs = base;
   const detectAt = async (t, i) => {
     await seek(v, t);
+    checkCancelled(o);   // seek 을 기다리는 중 취소되면 detectForVideo 를 한 번 더 돌리지 않는다
     const ts = Math.max(lastTs + 1, base + Math.round(t * 1000) + i);
     lastTs = ts;
     let r;
@@ -273,8 +363,10 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
   let refined = null;
   try {
     for (let i = 0; i < n; i++) {
+      checkCancelled(o);
       const t = Math.min(i / useFps, Math.max(0, dur - 0.03));
       frames.push(await detectAt(t, i));
+      checkCancelled(o);
       if (onProgress) onProgress(i + 1, n);
     }
     // 긴 영상: 낮은 fps로 훑은 전체에서 스윙 후보를 찾고, 그 주변(±1.25초)만 20fps로 다시 샘플해 합친다.
@@ -296,8 +388,10 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
         let done = 0;
         for (const p of plans) {
           for (let i = 0; i <= p.n; i++) {
+            checkCancelled(o);
             const t = Math.min(p.b, p.a + i / REFINE_FPS);
             dense.push(await detectAt(t, n + done));
+            checkCancelled(o);
             done++;
             if (onProgress) onProgress(Math.min(n + totalRef, n + done), n + totalRef);
           }
@@ -326,7 +420,9 @@ export async function extractFrames(file, fps, onProgress, onStatus, opts) {
 export async function extractRange(videoEl, start, end, fps, onProgress, opts) {
   const o = opts || {};
   const variant = "full";
-  const lm = await loadModel(o.onStatus);
+  checkCancelled(o);
+  const lm = await loadModel(o.onStatus, o);
+  checkCancelled(o);
   const v = videoEl;
   if (!v || !(v.duration > 0.3)) throw new Error("영상 길이를 읽지 못했습니다.");
   const dur = v.duration;
@@ -341,9 +437,7 @@ export async function extractRange(videoEl, start, end, fps, onProgress, opts) {
   let skipped = 0, consecFail = 0;
   try {
     for (let i = 0; i < n; i++) {
-      if (o.isCancelled && o.isCancelled()) {
-        const err = new Error("사용자가 분석을 취소했습니다."); err.code = "cancelled"; throw err;
-      }
+      checkCancelled(o);
       const t = Math.min(s + i / useFps, e);
       try {
         await seek(v, t, o.timeoutMs ? { timeoutMs: o.timeoutMs } : undefined);
@@ -359,6 +453,7 @@ export async function extractRange(videoEl, start, end, fps, onProgress, opts) {
         continue;
       }
       consecFail = 0;
+      checkCancelled(o);   // seek 을 기다리는 중 취소되면 detectForVideo 를 돌리지 않는다
       const ts = Math.max(lastTs + 1, base + Math.round((t - s) * 1000) + i);
       lastTs = ts;
       let r;

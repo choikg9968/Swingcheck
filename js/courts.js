@@ -288,10 +288,13 @@ function bookingInfoFor(c, dateStr, now) {
   }
   const openLabel = openDate ? fmtOpenLabel(openDate) : "";
   const badgeText = status === "upcoming" ? "🔔 오픈 예정: " + openLabel : "";
+  // 2026-12-23: share.gg.go.kr 딥링크는 사이트가 포털 홈으로 보내므로 시설 바로가기라고 표기하지 않는다.
+  const ggPortal = isGgShareUrl(c.reserve_url);
+  if (ggPortal) detailLines = detailLines.concat(["경기공유서비스 통합 포털로 연결돼요 · 포털에서 ‘테니스’로 검색해 시설을 찾아 주세요."]);
   return {
     status: status, kind: "public", openDate: openDate, openLabel: openLabel, badgeText: badgeText,
-    reserveLabel: "예약 페이지 열기", loginNote: loginNoteFor(c, ds), shortLogin: shortLoginFor(c, ds),
-    detailLines: detailLines, note: note, channelName: channelName
+    reserveLabel: ggPortal ? "경기공유서비스 포털 열기" : "예약 페이지 열기", loginNote: loginNoteFor(c, ds), shortLogin: shortLoginFor(c, ds),
+    detailLines: detailLines, note: note, channelName: channelName, portalOnly: ggPortal
   };
 }
 // 2026-12-23: '예약 가능 우선' 정렬 티어 — 확인된 메타데이터만 사용한다(카카오 실시간 결과에 빈자리·예약 가능을 지어내지 않음).
@@ -353,7 +356,7 @@ function buildOpenMemoText(c, info) {
   lines.push("오픈 예정: " + (info.openLabel || info.badgeText));
   if (info.channelName) lines.push("예약처: " + info.channelName);
   if (info.loginNote) lines.push("로그인: " + info.loginNote);
-  if (c.reserve_url) lines.push("예약 페이지: " + c.reserve_url);
+  if (c.reserve_url) lines.push(isGgShareUrl(c.reserve_url) ? "예약처 포털: https://share.gg.go.kr/ (포털에서 ‘테니스’ 검색)" : "예약 페이지: " + c.reserve_url);
   lines.push("※ 날씨·잔여현황은 예약 페이지에서 확인해 주세요.");
   return lines.join("\n");
 }
@@ -405,7 +408,12 @@ function stateBadge(c) {
   return '<span class="ct-badge green">당일·상시 예약</span>';
 }
 function sameDayOk(c) { return c.booking_state === "private"; }
-function extAttrs() { return APP_MODE === "mini" ? ' target="_blank" rel="noopener"' : ""; }
+// 2026-12-23: 웹 빌드에서도 모든 외부 링크는 새 탭으로 — 보던 코트·검색·스크롤을 잃지 않게.
+function extAttrs() { return ' target="_blank" rel="noopener noreferrer"'; }
+// 2026-12-23: 경기공유서비스 시설 딥링크(/sports/view, /facilityListO/view)는 사이트가 시설 페이지를 유지하지 않고
+//  포털 홈(https://share.gg.go.kr/)으로 보낸다(실브라우저 확인). 시설 딥링크인 척하지 않고 포털로 정직하게 안내한다.
+function isGgShareUrl(u) { return /^https?:\/\/share\.gg\.go\.kr(\/|$)/i.test(String(u || "")); }
+function reserveHref(c) { return isGgShareUrl(c && c.reserve_url) ? "https://share.gg.go.kr/" : ((c && c.reserve_url) || ""); }
 
 // ── 필터 ─────────────────────────────────────────────────────────────────
 function courtMatches(c) {
@@ -887,7 +895,7 @@ function kakaoShowInfo(c) {
       '<span class="ct-kk-sub">' + esc(sub) + "</span>" +
       (c.phone ? '<span class="ct-kk-sub">☎ ' + esc(c.phone) + "</span>" : "") +
       '<div class="ct-kk-actions">' +
-        (n ? '<a class="ct-kk-nav" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener">카카오맵 길찾기 ›</a>' : "") +
+        (n ? '<a class="ct-kk-nav" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener noreferrer">카카오맵 길찾기 ›</a>' : "") +
         '<button type="button" class="ct-kk-detail" data-co-scroll="' + esc(c.coachId || "") + '">목록에서 보기</button>' +
       "</div>";
   } else {
@@ -895,7 +903,7 @@ function kakaoShowInfo(c) {
     el.innerHTML = "<b>" + esc(c.name) + "</b>" +
       '<span class="ct-kk-sub">' + esc(sub) + "</span>" +
       '<div class="ct-kk-actions">' +
-        (n ? '<a class="ct-kk-nav" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener">카카오맵 길찾기 ›</a>' : "") +
+        (n ? '<a class="ct-kk-nav" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener noreferrer">카카오맵 길찾기 ›</a>' : "") +
         '<button type="button" class="ct-kk-detail" data-open="' + esc(c.id) + '">상세' + (isShop(c) ? "·스토어" : "·예약") + "</button>" +
       "</div>";
   }
@@ -936,8 +944,8 @@ function kakaoShowLiveInfo(l) {
     '<span class="ct-kk-honest">' + esc(honest) + '</span>' +
     '<div class="ct-kk-actions">' +
       (l.phone ? '<a class="ct-kk-tel" href="tel:' + esc(tel) + '">전화</a>' : "") +
-      '<a class="ct-kk-nav" href="' + esc(to) + '" target="_blank" rel="noopener">카카오맵 길찾기</a>' +
-      (pu ? '<a class="ct-kk-place" href="' + esc(pu) + '" target="_blank" rel="noopener">장소 상세</a>' : "") +
+      '<a class="ct-kk-nav" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">카카오맵 길찾기</a>' +
+      (pu ? '<a class="ct-kk-place" href="' + esc(pu) + '" target="_blank" rel="noopener noreferrer">장소 상세</a>' : "") +
     "</div>";
   if (!kk.info) {
     kk.info = new kakao.maps.CustomOverlay({ position: pos, content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 20 });
@@ -971,8 +979,8 @@ function liveCardHTML(l) {
     (l.phone ? '<div class="ct-kv"><span class="ct-k">전화</span><a href="tel:' + esc(tel) + '">' + esc(l.phone) + '</a></div>' : "") +
     '<p class="ct-note">' + esc(honest) + '</p>' +
     '<div class="ct-actions">' +
-      '<a class="ct-btn fill" href="' + esc(to) + '" target="_blank" rel="noopener">카카오맵 길찾기</a>' +
-      (pu ? '<a class="ct-btn" href="' + esc(pu) + '" target="_blank" rel="noopener">카카오 장소 상세</a>' : "") +
+      '<a class="ct-btn fill" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">카카오맵 길찾기</a>' +
+      (pu ? '<a class="ct-btn" href="' + esc(pu) + '" target="_blank" rel="noopener noreferrer">카카오 장소 상세</a>' : "") +
       (l.phone ? '<a class="ct-btn" href="tel:' + esc(tel) + '">전화</a>' : "") +
     '</div>' +
     '</article>';
@@ -2001,7 +2009,7 @@ function bookingActionHTML(c) {
       (saved ? "오픈 알림 저장됨 · 다시 복사" : "오픈 알림 복사/메모") + '</button>';
   }
   if (info.status === "unavailable" || !c.reserve_url) return "";
-  return '<a class="ct-btn primary" data-act="reserve" href="' + esc(c.reserve_url) + '"' + extAttrs() + '>' + esc(info.reserveLabel) + '</a>';
+  return '<a class="ct-btn primary" data-act="reserve" href="' + esc(reserveHref(c)) + '"' + extAttrs() + '>' + esc(info.reserveLabel) + '</a>';
 }
 function bookingHintHTML(c) {
   if (isShop(c) || c.kind === "private") return "";
@@ -2025,18 +2033,18 @@ function bookingPanelHTML(c) {
     h += '<button type="button" class="ct-btn primary ct-memo-btn' + (saved ? " on" : "") + '" data-open-memo="' + esc(c.id) + '">' +
       (saved ? "오픈 알림 저장됨 · 다시 복사" : "오픈 알림 복사/메모") + '</button>';
     h += '<p class="ct-book-hint">' + esc(info.loginNote) + '</p>';
-    if (c.reserve_url) h += '<p class="ct-book-hint">예약 페이지: <a href="' + esc(c.reserve_url) + '"' + extAttrs() + ' style="text-decoration:underline">미리 보기 ›</a></p>';
+    if (c.reserve_url) h += '<p class="ct-book-hint">예약 페이지: <a href="' + esc(reserveHref(c)) + '"' + extAttrs() + ' style="text-decoration:underline">' + (info.portalOnly ? "포털 미리 보기 ›" : "미리 보기 ›") + '</a></p>';
   } else if (info.status === "open") {
     h += '<span class="ct-badge green">' + (c.kind === "private" ? "상시·업체별 예약" : '예약 가능' + (info.openLabel ? ' · 오픈일 ' + esc(info.openLabel) + ' 지남' : '')) + '</span>';
     (info.detailLines || []).forEach((l) => { h += '<p class="ct-book-detail">' + esc(l) + '</p>'; });
     if (info.note) h += '<p class="ct-book-detail">' + esc(info.note) + '</p>';
-    if (c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(c.reserve_url) + '"' + extAttrs() + '>' + esc(info.reserveLabel) + '</a>';
+    if (c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(reserveHref(c)) + '"' + extAttrs() + '>' + esc(info.reserveLabel) + '</a>';
     h += '<p class="ct-book-hint">' + esc(info.loginNote) + '</p>';
   } else if (info.status === "unknown") {
     h += '<span class="ct-badge amber">ℹ 공유누리 전환 · 오픈일 미확인</span>';
     (info.detailLines || []).forEach((l) => { h += '<p class="ct-book-detail">' + esc(l) + '</p>'; });
     if (info.note) h += '<p class="ct-book-detail">' + esc(info.note) + '</p>';
-    if (c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(c.reserve_url) + '"' + extAttrs() + '>예약 페이지 열기</a>';
+    if (c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(reserveHref(c)) + '"' + extAttrs() + '>' + esc(info.reserveLabel) + '</a>';
     h += '<p class="ct-book-hint">' + esc(info.loginNote) + '</p>';
   } else if (info.status === "unavailable") {
     h += '<span class="ct-badge red">예약 불가</span>';
@@ -2190,7 +2198,7 @@ function renderFavs() {
     const recIds = ["pv-wtennis", "hs-yewool", "sw-manseok"];
     const recs = DATA.courts.filter((c) => recIds.includes(c.id));
     favsEl.innerHTML = '<div class="ct-empty"><p>아직 찜한 코트가 없습니다</p><p class="ct-sub">코트·샵 카드의 별을 누르면 여기에 모입니다.</p>' +
-      '<div class="ct-recs">' + recs.map((c) => '<a class="ct-rec" href="' + esc(c.reserve_url) + '"' + extAttrs() + '>' + esc(c.name) + '<span>추천 ›</span></a>').join("") + '</div></div>';
+      '<div class="ct-recs">' + recs.map((c) => '<a class="ct-rec" href="' + esc(reserveHref(c)) + '"' + extAttrs() + '>' + esc(c.name) + '<span>추천 ›</span></a>').join("") + '</div></div>';
   }
 }
 
@@ -2247,7 +2255,7 @@ function renderShopping() {
       res.innerHTML = "";
     } else {
       res.innerHTML = shoppingLinks(q).map((l) =>
-        '<a class="sh-mall" data-mall="' + esc(l.id) + '" href="' + esc(l.href) + '">' +
+        '<a class="sh-mall" data-mall="' + esc(l.id) + '" href="' + esc(l.href) + '"' + extAttrs() + '>' +
         '<span class="sh-mall-main"><b>' + esc(l.name) + '</b><i>' + esc(l.desc) + '</i></span>' +
         '<span class="sh-mall-go">최저가 검색 ›</span></a>').join("");
     }
@@ -2554,7 +2562,7 @@ function coachCardHTML(p) {
       '<a class="ct-nav-btn naver co-nav-btn" data-nav="naver" data-fallback="' + esc(n.fallback.naver) + '" href="' + esc(n.naverApp) + '">네이버지도</a>' +
       '</div>';
   } else {
-    h += '<a class="co-btn co-map-link" href="' + esc("https://map.kakao.com/link/search/" + encodeURIComponent(title)) + '">카카오맵에서 위치 보기</a>';
+    h += '<a class="co-btn co-map-link" href="' + esc("https://map.kakao.com/link/search/" + encodeURIComponent(title)) + '"' + extAttrs() + '>카카오맵에서 위치 보기</a>';
   }
   if (!isLsn) h += '<button type="button" class="co-btn co-share-btn" data-co-share="' + esc(p.id) + '">카톡·친구 공유</button>';
   h += '</div></article>';
@@ -2649,7 +2657,7 @@ function buildCourtShareText(c) {
   lines.push("주소: " + (c.address || "미확인"));
   lines.push((isShop(c) ? "공임·요금: " : "요금: ") + (c.price || "미확인"));
   lines.push((isShop(c) ? "영업: " : "운영: ") + (c.hours || "미확인"));
-  if (c.reserve_url) lines.push((isShop(c) ? "스토어: " : "예약·상세: ") + c.reserve_url);
+  if (c.reserve_url) lines.push(isGgShareUrl(c.reserve_url) ? "예약처 포털: https://share.gg.go.kr/ (포털에서 ‘테니스’ 검색)" : (isShop(c) ? "스토어: " : "예약·상세: ") + c.reserve_url);
   if (n) lines.push("카카오맵 길찾기: " + n.kakaoTo);
   return lines.join("\n");
 }
@@ -2709,7 +2717,7 @@ function buildDetailHTML(c) {
   if (APP_MODE === "mini" && n) {
     h += '<div class="ct-ds-map">' +
       '<iframe src="embed/googlemap/' + n.lat + ',' + n.lng + ',15" style="width:100%;height:220px;border:0" title="' + esc(c.name) + ' 위치 지도" loading="lazy"></iframe>' +
-      '<a class="ct-ds-map-link" href="' + esc(n.kakaoMap) + '" target="_blank" rel="noopener">카카오맵에서 위치 크게 보기 ›</a>' +
+      '<a class="ct-ds-map-link" href="' + esc(n.kakaoMap) + '" target="_blank" rel="noopener noreferrer">카카오맵에서 위치 크게 보기 ›</a>' +
       '</div>';
   }
 
@@ -2744,7 +2752,7 @@ function buildDetailHTML(c) {
   }
 
   h += '<div class="ct-actions ct-ds-actions">';
-  if (isShop(c) && c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(c.reserve_url) + '"' + extAttrs() + '>상세·스토어 열기</a>';
+  if (isShop(c) && c.reserve_url) h += '<a class="ct-btn primary" data-act="reserve" href="' + esc(reserveHref(c)) + '"' + extAttrs() + '>상세·스토어 열기</a>';
   if (c.phone) h += '<a class="ct-btn fill" data-act="call" href="tel:' + esc(phoneTel) + '">전화 ' + esc(c.phone) + '</a>';
   h += '</div>';
 
@@ -2762,8 +2770,8 @@ function buildDetailHTML(c) {
         '<p class="ct-ds-hint">카카오내비 단독 앱 연동은 카카오 앱키(SDK) 등록이 필요해 카카오맵·T맵·네이버지도 3개를 제공합니다.</p>';
     } else {
       h += '<div class="ct-nav-grid">' +
-        '<a class="ct-nav-btn kakao" data-nav="kakaomap" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener">카카오맵 길찾기</a>' +
-        '<a class="ct-nav-btn naver" data-nav="naver" href="' + esc(n.naver) + '" target="_blank" rel="noopener">네이버지도 길찾기</a>' +
+        '<a class="ct-nav-btn kakao" data-nav="kakaomap" href="' + esc(n.kakaoTo) + '" target="_blank" rel="noopener noreferrer">카카오맵 길찾기</a>' +
+        '<a class="ct-nav-btn naver" data-nav="naver" href="' + esc(n.naver) + '" target="_blank" rel="noopener noreferrer">네이버지도 길찾기</a>' +
         '</div>' +
         '<p class="ct-ds-hint">T맵 앱으로 바로 길안내 받기는 안드로이드 앱 ‘스윙 체크(SwingCheck) 2.1’ 코트·샵 찾기에서 열려요.</p>';
     }

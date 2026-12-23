@@ -129,9 +129,13 @@ html, body {
 #chips button.on { background: var(--lime); border-color: var(--lime); color: #0b0e04; box-shadow: 0 0 14px rgba(204, 255, 0, 0.4); }
 #chips button.on b { background: #0b0e04; color: var(--lime); }
 
-#transport { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
+/* 2026-12-23: 하단 조작줄 2줄 고정 — 1줄 ▶·스크러버·시간 / 2줄 배속·슬로모·셔터 (390px에서 #scrub 0px·시간 잘림 수정) */
+#transport { display: flex; flex-direction: column; gap: 6px; pointer-events: auto; min-width: 0; }
+.tr-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tr-main { width: 100%; }
+.tr-opts { flex-wrap: wrap; gap: 6px; }
 #playBtn {
-  width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--lime); color: #0b0e04;
+  width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--lime); color: #0b0e04;
   font-size: 13px; font-weight: 900; cursor: pointer; flex: none; box-shadow: 0 0 14px rgba(204, 255, 0, 0.4);
   display: grid; place-items: center; padding: 0;
 }
@@ -142,8 +146,8 @@ html, body {
   font-weight: 700; cursor: pointer; flex: none; font-variant-numeric: tabular-nums;
 }
 #speeds button.on { background: var(--lime); color: #0b0e04; border-color: var(--lime); }
-#scrub { flex: 1; min-width: 0; accent-color: var(--lime); height: 22px; cursor: pointer; }
-#timeRead { font-size: 11px; font-variant-numeric: tabular-nums; color: rgba(230, 238, 250, 0.72); width: 60px; text-align: right; flex: none; }
+#scrub { flex: 1 1 auto; min-width: 140px; width: 100%; accent-color: var(--lime); height: 24px; cursor: pointer; margin: 0; }
+#timeRead { font-size: 11px; font-variant-numeric: tabular-nums; color: rgba(230, 238, 250, 0.78); min-width: 62px; text-align: right; flex: none; white-space: nowrap; }
 #hint { font-size: 10px; letter-spacing: 0.03em; color: rgba(220, 232, 246, 0.42); text-align: center; }
 
 #loading {
@@ -192,15 +196,20 @@ html, body {
   #angles button { padding: 5px 9px; font-size: 10.5px; }
   #dock { padding: 8px 10px 10px; gap: 7px; }
   #chips { gap: 5px; }
-  #chips button { font-size: 10px; padding: 5px 9px 5px 6px; }
+  #chips button { font-size: 10px; min-height: 32px; padding: 7px 10px 7px 7px; }
   #chips button b { width: 14px; height: 14px; font-size: 9px; }
   #credit { display: none; }
   #hint { font-size: 9.5px; }
-  #timeRead { width: 54px; font-size: 9.5px; }
+  /* 2026-12-23: 390px 손가락 타깃을 조금 키우고 2줄 조작줄이 한 화면에 들어오게 */
+  #playBtn { width: 38px; height: 38px; font-size: 14px; }
+  #scrub { height: 30px; min-width: 140px; }
+  #timeRead { min-width: 58px; font-size: 10.5px; }
   #speeds { gap: 3px; }
-  #speeds button { height: 26px; padding: 0 6px; font-size: 9.5px; }
-  #slowmoBtn { height: 26px; padding: 0 5px; font-size: 9px; }
-  #shutterBtn { height: 26px; padding: 0 6px; font-size: 9.5px; }
+  #speeds button { height: 32px; padding: 0 7px; font-size: 10px; }
+  #slowmoBtn { height: 32px; padding: 0 7px; font-size: 9.5px; }
+  #shutterBtn { height: 32px; padding: 0 7px; font-size: 10px; }
+  #strokes button { min-height: 32px; padding: 7px 10px; }
+  #angles button { min-height: 34px; padding: 7px 10px; }
   .callout { font-size: 10.5px; padding: 3px 7px 4px; }
 }
 

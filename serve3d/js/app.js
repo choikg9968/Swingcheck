@@ -1,7 +1,7 @@
 // 테니스 3D 프로 뷰어 — 전 스윙 통합 (strokes-3d-pro) — serve-3d-pro-v4.2 엔진 계승
 // 포핸드 · 백핸드 · 포핸드 발리 · 백핸드 발리 · 스매시 — 실측 100Hz 광학 모캡(Tennis-MoCap, CC BY-SA 3.0) · 스윙별 200Hz(5ms) 노트 위
 // 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
-//  · 상단 스윙 전환 바(오프라인 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
+//  · 상단 스윙 전환 바(한 페이지 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
 import * as THREE from "../../vendor/three.module.js";
 import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
@@ -1634,7 +1634,7 @@ function buildStagesServeUnused(data, M) {
   ];
 }
 
-// ── 스윙 로딩 / 전환 (오프라인 · 전환 즉시) ────────────────────────────────
+// ── 스윙 로딩 / 전환 (한 페이지 · 전환 즉시) ────────────────────────────────
 // 3.1/3.2 통합: 서브 v4.2 데이터 파일은 원본 이름(serve_v42.*) 그대로 둔다.
 const STROKE_FILE = { serve: "serve_v42" };
 async function loadStrokeData(id) {
@@ -1643,8 +1643,9 @@ async function loadStrokeData(id) {
     strokePromises[id] = (async () => {
       const fb = STROKE_FILE[id] || id;
       const [meta, buf] = await Promise.all([
-        fetch(`./data/${fb}.json`, { cache: "no-store" }).then(r => { if (!r.ok) throw new Error(`${fb}.json ${r.status}`); return r.json(); }),
-        fetch(`./data/${fb}.bin`, { cache: "no-store" }).then(r => { if (!r.ok) throw new Error(`${fb}.bin ${r.status}`); return r.arrayBuffer(); }),
+        // 2026-12-23: 기본 브라우저 캐시 사용(no-store 제거) — 같은 방문에서 3D 뷰어 → 비교 뷰어를 열어도 .bin/.json 2.11MB를 다시 받지 않는다.
+        fetch(`./data/${fb}.json`).then(r => { if (!r.ok) throw new Error(`${fb}.json ${r.status}`); return r.json(); }),
+        fetch(`./data/${fb}.bin`).then(r => { if (!r.ok) throw new Error(`${fb}.bin ${r.status}`); return r.arrayBuffer(); }),
       ]);
       // 서브 v4.2 메타에는 id/ko/en 이 없다 — 7종 스위처용 이름을 붙이고,
       // serve-3d-pro-v42 처럼 렌더 리그에서 measure() 로 단계 프레임을 다시 잰다.

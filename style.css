@@ -130,6 +130,12 @@ button{ font-family:inherit; color:inherit; }
 }
 .pill.light{ background:rgba(255,255,255,.14); color:#f2fbf3; }
 .pill.privacy{ background:rgba(255,255,255,.12); color:#e6f5e8; }
+/* 2026-12-23: 실측 배지('표준 3D · 실제 영상 모션 캡처')가 짙은 초록 히어로·점수판 위에서 2.06:1로 묻히던 문제 —
+   글자 #dcfce7 / 배경 rgba(255,255,255,.14)로 WCAG AA(≥4.5:1) 확보 */
+.hero .pill:not(.synth):not(.privacy),
+.score-pills .pill:not(.synth):not(.light):not(.detect-pill){
+  background:rgba(255,255,255,.14); color:#dcfce7; border:1px solid rgba(255,255,255,.22);
+}
 
 /* ── 단계 ── */
 .step{ display:flex; align-items:center; gap:8px; margin-bottom:10px; }
@@ -208,6 +214,10 @@ button{ font-family:inherit; color:inherit; }
   transition:width .2s ease;
 }
 .progress-text{ font-size:.78rem; color:var(--muted); margin-top:6px; }
+/* 2026-12-23: 분석 취소 버튼 — 진행 바 아래 누르기 쉬운 크기로 */
+.progress .run-cancel{ margin-top:10px; min-height:42px; padding:9px 16px; font-size:.86rem; border-radius:12px; }
+.progress .run-cancel[hidden]{ display:none; }
+.msg.cancel-note{ color:var(--ink); font-weight:700; }
 
 /* ── 오류 ── */
 .error-card{ border-color:rgba(185,28,28,.4); }
@@ -554,6 +564,9 @@ details.details summary span{ color:var(--muted); font-weight:600; font-size:.8r
 /* ── 한계·버튼 ── */
 .limits{ padding:2px 6px; }
 .limits p{ margin:0 0 4px; font-size:.75rem; color:var(--muted); line-height:1.5; }
+/* 2026-12-23: 한계·근거 문헌 접힘 카드 */
+.limits-details summary{ font-weight:800; font-size:.9rem; cursor:pointer; padding:2px 0; }
+.limits-details .limits{ padding:10px 2px 0; }
 .result-actions{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .result-actions .primary{ width:auto; flex:1 1 170px; margin-top:0; }
 .result-actions .ghost{ flex:0 0 auto; }

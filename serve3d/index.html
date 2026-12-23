@@ -44,7 +44,7 @@
   </svg>
   <div id="labels" aria-hidden="true"></div>
 
-  <!-- 7종 스윙 전환 바 (오프라인 한 페이지 · 로드 후 즉시 전환) -->
+  <!-- 7종 스윙 전환 바 (한 페이지 · 로드 후 즉시 전환) -->
   <nav id="strokes" role="tablist" aria-label="표준 3D 스윙 선택 (7종)"></nav>
 
   <!-- 단계 HUD (번호 배지 + 큰 영문 단계명 + 한 줄 설명 + 진행 점) -->
@@ -68,25 +68,30 @@
 
   <footer id="dock">
     <div id="chips" role="tablist" aria-label="단계 점프"></div>
+    <!-- 2026-12-23: 390px 하단 잘림 수정 — 1줄: ▶·스크러버·시간 / 2줄: 배속·슬로모·셔터 -->
     <div id="transport">
-      <button type="button" id="playBtn" aria-label="재생/일시정지">▶</button>
-      <div id="speeds" role="group" aria-label="재생 속도 (배속)">
-        <button type="button" data-speed="0.15">0.15×</button>
-        <button type="button" data-speed="0.25">0.25×</button>
-        <button type="button" data-speed="0.5">0.5×</button>
-        <button type="button" data-speed="1">1.0×</button>
+      <div class="tr-row tr-main">
+        <button type="button" id="playBtn" aria-label="재생/일시정지">▶</button>
+        <input id="scrub" type="range" min="0" max="2200" step="0.01" value="0" aria-label="스크러버 (0.01 ms 서브프레임)">
+        <span id="timeRead">0.00000 s</span>
       </div>
-      <button type="button" id="slowmoBtn" aria-pressed="false" title="드롭 → 임팩트 구간을 0.08× 슬로모션으로 재생 (fh 60 ms · bh1 50 ms · bh2 40 ms · serve drop→contact)" aria-label="0.08× 임팩트 슬로모션">0.08× 임팩트</button>
-      <button type="button" id="shutterBtn" class="on" title="180° 셔터 모션블러 (배속에 따라 자동: 0.15×·0.25× 선명 → 0.5× 4× → 1.0× 14× 서브프레임 블렌드)" aria-label="셔터 모션블러">◉ 180°</button>
-      <input id="scrub" type="range" min="0" max="2200" step="0.01" value="0" aria-label="스크러버 (0.01 ms 서브프레임)">
-      <span id="timeRead">0.00000 s</span>
+      <div class="tr-row tr-opts">
+        <div id="speeds" role="group" aria-label="재생 속도 (배속)">
+          <button type="button" data-speed="0.15">0.15×</button>
+          <button type="button" data-speed="0.25">0.25×</button>
+          <button type="button" data-speed="0.5">0.5×</button>
+          <button type="button" data-speed="1">1.0×</button>
+        </div>
+        <button type="button" id="slowmoBtn" aria-pressed="false" title="드롭 → 임팩트 구간을 0.08× 슬로모션으로 재생 (fh 60 ms · bh1 50 ms · bh2 40 ms · serve drop→contact)" aria-label="0.08× 임팩트 슬로모션">0.08× 임팩트</button>
+        <button type="button" id="shutterBtn" class="on" title="180° 셔터 모션블러 (배속에 따라 자동: 0.15×·0.25× 선명 → 0.5× 4× → 1.0× 14× 서브프레임 블렌드)" aria-label="셔터 모션블러">◉ 180°</button>
+      </div>
     </div>
     <div id="hint">드래그로 360° 회전 <span class="sep">·</span> 시점 프리셋 4종 <span class="sep">·</span> 배속 0.15–1.0× (1.0× = 180° 셔터 블러 자동) <span class="sep">·</span> 0.01 ms 서브프레임 스크럽 (Shift+←/→ 1 ms)</div>
   </footer>
 
   <div id="cleanBadge" aria-hidden="true"></div>
   <div id="loading"><span class="spin"></span><span id="loadingText">3D 모델 불러오는 중…</span></div>
-  <div id="credit">Body: CC0 53-bone rig · Motion: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.2 + 포핸드·투핸드 백·원핸드 백·포핸드 발리·백핸드 발리·스매시 v2.3 · C² natural cubic spline live · 180° shutter motion blur · three.js r164 · 오프라인</div>
+  <div id="credit">Body: CC0 53-bone rig · Motion: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.2 + 포핸드·투핸드 백·원핸드 백·포핸드 발리·백핸드 발리·스매시 v2.3 · C² natural cubic spline live · 180° shutter motion blur · three.js r164 · 첫 로드 시 인터넷 필요</div>
 </div>
 <script type="module" src="./js/app.js"></script>
 </body>

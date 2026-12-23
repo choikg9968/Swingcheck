@@ -107,7 +107,7 @@ swingcheck-web/
 ├── courts.json                코트 57곳 + 샵 22곳 + 예약 규정(2026-12-19 기준)
 ├── standard_motion.json       실측 서브 표준 모션 (Pexels 4902146)
 ├── js/                        app.js · courts.js(+카카오맵) · feedback.js(제보 버튼) · player.js · pose.js · standard.js · v30.js …
-├── serve3d/                   표준 3D 7종 뷰어 (three.js · 오프라인)
+├── serve3d/                   표준 3D 7종 뷰어 (three.js · 내장 모션 데이터)
 │   ├── data/                  serve_v42 · fh · bh1 · bh2 · fhv · bhv · sm (.bin/.json)
 │   └── js/  style.css  index.html
 ├── models/                    human.glb (CC0) · pose_landmarker_full.task (정밀 단일 모델)

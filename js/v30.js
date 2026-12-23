@@ -417,7 +417,7 @@ function bookingCardHTML(b) {
     (b.phone ? '<dt>전화</dt><dd>' + esc(b.phone) + '</dd>' : '') +
     (b.memo ? '<dt>메모</dt><dd>' + esc(b.memo) + '</dd>' : '') +
     '</dl>' +
-    (b.mapUrl ? '<p class="bk-map"><a href="' + esc(b.mapUrl) + '" target="_blank" rel="noopener">카카오맵에서 위치 보기 ›</a></p>' : '') +
+    (b.mapUrl ? '<p class="bk-map"><a href="' + esc(b.mapUrl) + '" target="_blank" rel="noopener noreferrer">카카오맵에서 위치 보기 ›</a></p>' : '') +
     '<p class="bk-note">예약·결제·환불은 예약처에서 진행합니다. 이 카드는 내 기기에만 저장돼요.</p>' +
     '<div class="bk-actions">' +
     '<button type="button" class="primary" id="bkCardShare" data-book-share="' + esc(b.id) + '">카톡으로 공유</button>' +

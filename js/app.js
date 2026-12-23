@@ -25,6 +25,7 @@ const state = {
   detection: null, candidates: [], candidate: 0, candScores: {}, candWins: {},
   coarseFps: 0, refined: null, autoAnalyzed: 0,
   precise: true, busy: false,   // 2026-12-23: 정밀(full) 단일화 — 항상 정밀 모델
+  runToken: null,
   stdCache: {}
 };
 
@@ -126,6 +127,9 @@ function invalidateAnalysis() {
   state.coarseFps = 0; state.refined = null; state.autoAnalyzed = 0;
   state.duration = 0; state.fps = 15; state.model = "full";
   if (player) player.reset();
+  // 2026-12-23: 새 분석은 접힘 기본 — 전체 비교 표·한계 문헌은 사용자가 펼칠 때만 연다.
+  if ($("detailBox")) $("detailBox").open = false;
+  if ($("limitsBox")) $("limitsBox").open = false;
   $("resultSection").hidden = true;
   $("detectBlock").hidden = true;
   $("errorCard").hidden = true;
@@ -206,7 +210,25 @@ function setProgress(frac, text) {
   $("progressBar").style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + "%";
   $("progressText").textContent = text;
 }
-function clearProgress() { $("progressWrap").hidden = true; $("progressBar").style.width = "0%"; $("progressText").textContent = ""; }
+function clearProgress() {
+  $("progressWrap").hidden = true; $("progressBar").style.width = "0%"; $("progressText").textContent = "";
+  const c = $("runCancel"); if (c) c.hidden = true;
+}
+const CANCEL_MSG = "분석을 취소했어요. 다른 영상이나 구간으로 다시 시작할 수 있어요.";
+// 2026-12-23: 분석 취소 — 진행 중인 프레임 루프·모델 받기를 즉시 중단하고 UI를 바로 되돌린다.
+function cancelAnalysis() {
+  const token = state.runToken;
+  if (!state.busy || !token) return;
+  token.cancelled = true;
+  try { if (token.ac) token.ac.abort(); } catch (e) { /* ignore */ }
+  state.runToken = null;   // 이전 실행의 catch/finally 가 UI·새 실행을 건드리지 못하게
+  state.busy = false;
+  clearProgress();
+  $("runBtn").disabled = !state.file;
+  $("fileMsg").textContent = CANCEL_MSG;
+  $("fileMsg").className = "msg cancel-note";
+}
+function cancelledErr() { const e = new Error("사용자가 분석을 취소했습니다."); e.code = "cancelled"; return e; }
 
 function showError(stage, err) {
   const msg = (err && err.message) ? err.message : String(err);
@@ -244,27 +266,35 @@ const DETECT_TIPS = [
 
 async function runAnalysis() {
   if (state.busy || !state.file) return;
+  // 2026-12-23: 실행마다 취소 토큰 — 분석 취소 버튼이 프레임 루프·모델 받기·재샘플링을 매 단계에서 중단시킨다.
+  const token = { cancelled: false, ac: (typeof AbortController !== "undefined") ? new AbortController() : null };
+  state.runToken = token;
   state.busy = true;
   $("runBtn").disabled = true; $("errorCard").hidden = true; $("resultSection").hidden = true;
   $("detectBlock").hidden = true;
+  $("fileMsg").textContent = ""; $("fileMsg").className = "msg";
+  if ($("detailBox")) $("detailBox").open = false;
+  if ($("limitsBox")) $("limitsBox").open = false;
+  const cancelBtn = $("runCancel"); if (cancelBtn) cancelBtn.hidden = false;
   // 2026-12-23: 정밀(full) 모델 단일화 — 선택 없이 항상 풀 모델로 분석한다.
   const tag = "정밀(full) 분석 · ";
-  setProgress(0.02, tag + "분석 모델을 준비하는 중…");
-  let modelOk = false;
+  const isCancelled = () => token.cancelled;
+  const signal = token.ac ? token.ac.signal : undefined;
+  setProgress(0.02, tag + "정밀 AI 모델 받는 중… (약 11MB · 처음 1회)");
+  let stage = "model";
   try {
-    await loadModel(t => { if (t) setProgress(0.02, tag + t); });
-    modelOk = true;
-  } catch (e) {
-    state.busy = false; $("runBtn").disabled = false; clearProgress();
-    showError("model", e);
-    return;
-  }
-  try {
-    if (!modelOk) throw new Error("모델이 준비되지 않았습니다.");
+    await loadModel((t, frac) => {
+      if (state.runToken !== token || !t) return;
+      setProgress(0.02 + 0.03 * (Number(frac) || 0), tag + t);
+    }, { isCancelled: isCancelled, signal: signal });
+    if (isCancelled()) throw cancelledErr();
+    stage = "extract";
     setProgress(0.05, tag + "영상 프레임을 분석하는 중…");
     const res = await extractFrames(state.file, null, (i, n) => {
+      if (state.runToken !== token) return;
       setProgress(0.05 + 0.95 * i / n, tag + "프레임 분석 중 " + Math.round(i / n * 100) + "% (" + i + "/" + n + ") · 기기에 따라 30초~몇 분 걸릴 수 있어요");
-    }, null, { hand: state.hand, stroke: state.stroke, refine: true });
+    }, null, { hand: state.hand, stroke: state.stroke, refine: true, isCancelled: isCancelled, signal: signal });
+    if (isCancelled()) throw cancelledErr();
     // 좌표 지터를 줄인 프레임으로 검출·측정한다(원본은 보관: 지터 비교·진단용)
     state.rawFrames = res.frames;
     state.frames = smoothFrames(res.frames);
@@ -284,10 +314,16 @@ async function runAnalysis() {
       try { $("resultSection").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { /* ignore */ }
     }
   } catch (e) {
+    if (state.runToken !== token) return;                              // 취소됐거나 새 실행으로 대체됨
+    if (isCancelled() || (e && e.code === "cancelled")) return;        // cancelAnalysis 가 UI·문구 처리
     clearProgress();
-    showError("extract", e);
+    showError(stage === "model" ? "model" : "extract", e);
   } finally {
-    state.busy = false; $("runBtn").disabled = false;
+    if (state.runToken === token) {
+      state.busy = false; $("runBtn").disabled = !state.file;
+      const c = $("runCancel"); if (c) c.hidden = true;
+      state.runToken = null;
+    }
   }
 }
 
@@ -518,7 +554,9 @@ function renderAll(keepP, renderOpts) {
   const refN = rows.filter(x => x.status === "ref").length;
   $("detailCount").textContent = "(" + (r.flagged.length ? r.flagged.length + "개 범위 밖" : "모두 범위 안") +
     (refN ? " · 측정 참고 " + refN + "개" : "") + " · " + rows.length + "개 지표)";
-  $("detailBox").open = true;   // 3.4: 항상 기본 펼침(이탈 3개 이상이어도 접지 않는다)
+  $("detailBox").open = false;
+  // 2026-12-23: 전체 비교 표는 접힘 기본.
+  //  (새 분석은 invalidateAnalysis/runAnalysis 가 접고, 임팩트 미세 조정 때는 사용자가 펼친 상태를 유지한다.)
 
   // 저장 버튼 문구
   $("saveBtn").textContent = state.impactOverride === null ? "이 결과 기록에 저장" : "조정한 결과 저장";
@@ -684,17 +722,21 @@ function renderPhaseCard(k, force) {
   shownPhaseSig = sig;
   $("phaseNow").textContent = (ph + 1) + "/7 · " + phaseLabel(ph, state.stroke);
   const pf = $("phaseFlag");
-  pf.textContent = !list.length ? "지표 없음" : (flags ? "문제 " + flags + "개" : "기준 안");
+  // 2026-12-23: 지표가 없는 단계(준비 단계 등)는 빈 '지표 없음' 카드를 띄우지 않고 통째로 숨긴다.
+  if (!list.length) {
+    card.hidden = true;
+    pf.textContent = "";
+    pf.classList.remove("bad");
+    body.innerHTML = "";
+    return;
+  }
+  pf.textContent = flags ? "문제 " + flags + "개" : "기준 안";
   pf.classList.toggle("bad", flags > 0);
   card.hidden = false;
   const det = $("phaseDetails");
   if (flags > 0 && det) det.open = true; // 문제 있는 단계로 오면 그대로 펼친다
-  if (!list.length) {
-    body.innerHTML = "<p class=\"phase-empty\">이 단계에 붙은 지표가 없어요.</p>";
-  } else {
-    body.innerHTML = (flags ? "" : "<div class=\"phase-ok\">이 단계는 기준 안입니다</div>") +
-      list.map(r => phaseRowHtml(r, !!r.flag)).join("");
-  }
+  body.innerHTML = (flags ? "" : "<div class=\"phase-ok\">이 단계는 기준 안입니다</div>") +
+    list.map(r => phaseRowHtml(r, !!r.flag)).join("");
 }
 
 function drawView() {
@@ -784,6 +826,7 @@ function bind() {
   });
   $("fileInput").addEventListener("change", onFilePicked);
   $("runBtn").addEventListener("click", runAnalysis);
+  if ($("runCancel")) $("runCancel").addEventListener("click", cancelAnalysis);
   $("blockPickBtn").addEventListener("click", () => {
     try { $("fileInput").click(); } catch (e) { /* ignore */ }
   });
