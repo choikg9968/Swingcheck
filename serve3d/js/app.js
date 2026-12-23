@@ -3,7 +3,7 @@
 // 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
 //  · 상단 스윙 전환 바(한 페이지 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
 import * as THREE from "../../vendor/three.module.js";
-import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt } from "./rig.js";
+import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, RACKET_DIM } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
 import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
 
@@ -116,58 +116,178 @@ function stringTexture() {
   return t;
 }
 
+// ── v3.12: 오버그립(화이트) 감김 텍스처 — 대각선 랩 심 + 은은한 음영 ──────────────────
+function overgripTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const x = c.getContext("2d");
+  x.fillStyle = "#f4f1e8"; x.fillRect(0, 0, 256, 256);
+  // 대각선 랩(오버그립을 손잡이에 감은 결) — u 방향 한 바퀴(8주기)에 v로 128px 상승, 타일 경계에서도 연속
+  for (let i = -8; i < 24; i++) {
+    const x0 = i * 32;
+    x.strokeStyle = "rgba(120,112,98,0.30)"; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(x0, 0); x.lineTo(x0 + 128, 256); x.stroke();
+    x.strokeStyle = "rgba(255,255,255,0.55)"; x.lineWidth = 3;
+    x.beginPath(); x.moveTo(x0 + 5, 0); x.lineTo(x0 + 133, 256); x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; t.repeat.set(1, 3); t.anisotropy = 4;
+  return t;
+}
+
+// ── v3.12: 반지름이 변하는 튜브(목 팔·브릿지) — Frenet 프레임으로 직접 생성 ──────────
+function taperedTube(curve, radiusAt, tubularSeg, radialSeg) {
+  const frames = curve.computeFrenetFrames(tubularSeg, false);
+  const pos = [], norm = [], uv = [], idx = [];
+  const P = new THREE.Vector3();
+  for (let j = 0; j <= tubularSeg; j++) {
+    const u = j / tubularSeg;
+    curve.getPointAt(u, P);
+    const r = radiusAt(u);
+    const N = frames.normals[j], B = frames.binormals[j];
+    for (let i = 0; i <= radialSeg; i++) {
+      const v = i / radialSeg * Math.PI * 2;
+      const cx = -Math.cos(v), cy = Math.sin(v);
+      const nx = cx * N.x + cy * B.x, ny = cx * N.y + cy * B.y, nz = cx * N.z + cy * B.z;
+      pos.push(P.x + r * nx, P.y + r * ny, P.z + r * nz);
+      norm.push(nx, ny, nz);
+      uv.push(j / tubularSeg, i / radialSeg);
+    }
+  }
+  for (let j = 1; j <= tubularSeg; j++) for (let i = 1; i <= radialSeg; i++) {
+    const a = (radialSeg + 1) * (j - 1) + (i - 1), b = (radialSeg + 1) * j + (i - 1);
+    const c = (radialSeg + 1) * j + i, d = (radialSeg + 1) * (j - 1) + i;
+    idx.push(a, b, d, b, c, d);
+  }
+  // 양끝 닫는 캡(위치·법선 복제한 팬) — 목 팔 시작부의 열린 관입이 보이지 않게
+  const addCap = (j, P, r, sign) => {
+    const T = frames.tangents[j].clone().multiplyScalar(sign);
+    const N = frames.normals[j], B = frames.binormals[j];
+    const base = pos.length / 3;
+    pos.push(P.x, P.y, P.z); norm.push(T.x, T.y, T.z); uv.push(0.5, 0.5);
+    for (let i = 0; i <= radialSeg; i++) {
+      const v = i / radialSeg * Math.PI * 2;
+      const cx = -Math.cos(v), cy = Math.sin(v);
+      const nx = cx * N.x + cy * B.x, ny = cx * N.y + cy * B.y, nz = cx * N.z + cy * B.z;
+      pos.push(P.x + r * nx, P.y + r * ny, P.z + r * nz); norm.push(T.x, T.y, T.z); uv.push(0.5, 0.5);
+    }
+    for (let i = 0; i < radialSeg; i++) {
+      const a = base + 1 + i, b = base + 1 + i + 1;
+      if (sign > 0) idx.push(base, b, a); else idx.push(base, a, b);
+    }
+  };
+  const p0 = curve.getPointAt(0), p1 = curve.getPointAt(1);
+  addCap(0, p0, radiusAt(0), -1);
+  addCap(tubularSeg, p1, radiusAt(1), 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  return geo;
+}
+
+// ── v3.12: 스트링 면 — 후프 타원 안쪽 + 목 브릿지 위로만 자른 격자(사각 리본) ─────────
+function buildStringBed(R, RX, RY, CY) {
+  const sRX = RX - 0.010, sRY = RY - 0.010;              // 후프 튜브 안쪽 가장자리에 닻
+  const pos = [], idx = [];
+  const W = 0.0036;                                       // 스트링 두께(≈2.0 mm)
+  const addQuad = (p0, p1, p2, p3) => { const b = pos.length / 3; pos.push(...p0, ...p1, ...p2, ...p3); idx.push(b, b + 1, b + 2, b, b + 2, b + 3); };
+  const bridgeTop = (x) => R.bridgeY + R.bridgeBow * Math.pow(x / R.bridgeHalf, 2) + R.bridgeR;
+  // 메인 스트링(샤프트 방향 · x 일정): 브릿지 윗면(또는 타원 하단) → 타원 상단
+  const nM = 21, xMax = sRX - 0.008;
+  for (let i = 0; i < nM; i++) {
+    const x = -xMax + (2 * xMax) * i / (nM - 1);
+    const t = x / sRX; if (Math.abs(t) >= 0.999) continue;
+    const h = sRY * Math.sqrt(1 - t * t);
+    let yLo = CY - h, yHi = CY + h;
+    if (Math.abs(x) < R.bridgeHalf) yLo = Math.max(yLo, bridgeTop(x) + 0.0025);
+    if (yHi - yLo < 0.02) continue;
+    addQuad([x - W / 2, yLo, 0], [x + W / 2, yLo, 0], [x + W / 2, yHi, 0], [x - W / 2, yHi, 0]);
+  }
+  // 크로스 스트링(폭 방향 · y 일정): 브릿지 위부터 타원 상단까지
+  const y0 = R.bridgeY + R.bridgeBow + R.bridgeR + 0.006, nC = 19;
+  const yTop = CY + sRY - 0.012;
+  for (let i = 0; i < nC; i++) {
+    const y = y0 + (yTop - y0) * i / (nC - 1);
+    const t = (y - CY) / sRY; if (Math.abs(t) >= 0.999) continue;
+    const h = sRX * Math.sqrt(1 - t * t);
+    addQuad([-h, y - W / 2, 0], [h, y - W / 2, 0], [h, y + W / 2, 0], [-h, y + W / 2, 0]);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function makeNeonRacket() {
   // 로컬 +Y = 샤프트(버트캡→헤드), +Z = 스트링 면 법선. 메시 원점 = 버트캡.
+  // v3.12: 실제 테니스 라켓 실루엣 — 화이트 오버그립 + 다크 버트캡/칼라 + 오픈 V자 목(요크) +
+  //        가로 브릿지 + 타원 후프(25×34 cm · 전체 0.685 m) + 브릿지 위 스트링 격자.
   const g = new THREE.Group();
-  const matRed = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false });
-  // v3.11: 네온 글로우 완화 — 서브 피니시·컨택트에서 허벅지·무릎 위로 핑크빛이 번지지 않도록
-  //   소프트 후프·필름·헤일로 스프라이트의 불투명도와 크기를 줄이고, 코어(후프·샤프트)는 그대로 선명하게 둔다.
-  const matRedSoft = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false });
-  const matGrip = new THREE.MeshBasicMaterial({ color: 0x38424f, toneMapped: false });
-  const matGripHi = new THREE.MeshBasicMaterial({ color: 0x9aa9bd, toneMapped: false });
-  const hoopCY = DIM.racketHeadY, RX = 0.185, RY = RX * 1.35;
+  const R = RACKET_DIM;
+  const RX = R.hoopW / 2 - R.tube, RY = R.hoopL / 2 - R.tube, CY = R.total - R.hoopL / 2;
+  // 매트/새틴 PBR — 장면의 3점 조명을 받아 빔 단면이 또렷하고, 자체 발광(emissive)으로 어느 각도에서도 읽힌다.
+  const matFrame = new THREE.MeshStandardMaterial({ color: 0xf2334f, roughness: 0.42, metalness: 0.14, emissive: 0x8c1228, emissiveIntensity: 0.92 });
+  const matGrip = new THREE.MeshStandardMaterial({ color: 0xf1eee4, map: overgripTexture(), roughness: 0.86, metalness: 0.02, emissive: 0x4a473f, emissiveIntensity: 0.70 });
+  const matDark = new THREE.MeshStandardMaterial({ color: 0x232831, roughness: 0.52, metalness: 0.28, emissive: 0x0b0d12, emissiveIntensity: 0.85 });
+  // v3.11 네온 글로우 완화 유지 — v3.12: 빔이 얇아진 만큼 후광은 더 옅게
+  const matRedSoft = new THREE.MeshBasicMaterial({ color: RED, toneMapped: false, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false });
+  const matString = new THREE.MeshBasicMaterial({ color: 0xffe1ea, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false, toneMapped: false });
 
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.031, 0.50, 16), matGrip);
-  grip.position.y = 0.26; g.add(grip);
-  for (let i = 0; i < 4; i++) {
-    const r = new THREE.Mesh(new THREE.TorusGeometry(0.029, 0.0045, 6, 18), matGripHi);
-    r.rotation.x = Math.PI / 2; r.position.y = 0.055 + i * 0.115; g.add(r);
-  }
-  const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.03, 16), matRed);
-  butt.position.y = 0.015; g.add(butt);
+  // 1) 버트캡(다크 · 낮은 원통) + 화이트 오버그립(19 cm) + 다크 마감 테이프(칼라)
+  const butt = new THREE.Mesh(new THREE.CylinderGeometry(R.buttR, R.buttR * 0.96, R.buttH, 20), matDark);
+  butt.position.y = R.buttH / 2; g.add(butt);
+  const buttLip = new THREE.Mesh(new THREE.TorusGeometry(R.buttR * 0.98, 0.0038, 6, 24), matDark);
+  buttLip.rotation.x = Math.PI / 2; buttLip.position.y = R.buttH; g.add(buttLip);
+  const gripLen = R.gripTop - R.buttH;
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(R.gripR1, R.gripR0, gripLen, 24, 1, false), matGrip);
+  grip.position.y = R.buttH + gripLen / 2; g.add(grip);
+  const collarH = R.collarEnd - R.gripTop;
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(R.collarR1, R.gripR1, collarH, 24), matDark);
+  collar.position.y = R.gripTop + collarH / 2; g.add(collar);
+  const collarTop = new THREE.Mesh(new THREE.TorusGeometry(R.collarR1, 0.0026, 6, 24), matDark);
+  collarTop.rotation.x = Math.PI / 2; collarTop.position.y = R.collarEnd; g.add(collarTop);
 
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.22, 12), matRed);
-  shaft.position.y = 0.62; g.add(shaft);
-
-  const a = new THREE.Vector3(0, 0.68, 0);
+  // 2) 오픈 V자 목(요크) — 두 팔이 칼라 위에서 갈라져 후프 아래 양옆으로 매끄럽게 합류
+  const armRofY = (y) => { const u = Math.max(0, Math.min(1, (y - R.armY0) / (R.armY1 - R.armY0))); return R.armR0 + (R.armR1 - R.armR0) * u; };
   for (const s of [-1, 1]) {
-    const t = 36 * D2R;
-    const b = new THREE.Vector3(s * RX * Math.sin(t), hoopCY - RY * Math.cos(t), 0);
-    const len = a.distanceTo(b);
-    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, len, 8), matRed);
-    strut.position.copy(a).lerp(b, 0.5);
-    strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-    g.add(strut);
+    const pts = R.armPts.map(p => new THREE.Vector3(s * p[0], p[1], 0));
+    pts[0] = new THREE.Vector3(s * R.armX0, R.armY0, 0);     // 칼라 바로 위에서 갈라져 나오는 V자 밀동
+    pts.push(new THREE.Vector3(s * R.armJoin[0], R.armJoin[1], 0));
+    const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal", 0.5);
+    const tmp = new THREE.Vector3();
+    const arm = new THREE.Mesh(taperedTube(curve, (u) => { curve.getPointAt(u, tmp); return armRofY(tmp.y); }, 44, 14), matFrame); g.add(arm);
   }
 
-  const hoop = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.016, 10, 64), matRed);
-  hoop.position.y = hoopCY; hoop.scale.set(1, 1.35, 1); g.add(hoop);
-  const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, 0.034, 8, 64), matRedSoft);
-  hoopGlow.position.y = hoopCY; hoopGlow.scale.set(1, 1.35, 1); g.add(hoopGlow);
+  // 3) 가로 브릿지 — 목 창 위를 곱게 가로지르는 빔(가운데가 약간 아래로 처진 호)
+  const bPts = [];
+  for (let i = 0; i <= 6; i++) {
+    const x = -R.bridgeHalf + (2 * R.bridgeHalf) * i / 6;
+    bPts.push(new THREE.Vector3(x, R.bridgeY + R.bridgeBow * Math.pow(x / R.bridgeHalf, 2), 0));
+  }
+  const bCurve = new THREE.CatmullRomCurve3(bPts, false, "centripetal", 0.5);
+  const bridge = new THREE.Mesh(taperedTube(bCurve, () => R.bridgeR, 24, 10), matFrame); g.add(bridge);
 
-  const sRX = RX - 0.012, sRY = RY - 0.012;
-  const bed = new THREE.Mesh(new THREE.CircleGeometry(1, 40),
-    new THREE.MeshBasicMaterial({ map: stringTexture(), transparent: true, opacity: 0.96, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
-  bed.position.y = hoopCY; bed.scale.set(sRX, sRY, 1); g.add(bed);
-  const matFilm = new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
-  const film = new THREE.Mesh(new THREE.CircleGeometry(1, 40), matFilm);
-  film.position.y = hoopCY; film.scale.set(sRX, sRY, 1); g.add(film);
+  // 4) 타원 후프(25 × 34 cm 외곽) + 옅은 소프트 글로우
+  const hoop = new THREE.Mesh(new THREE.TorusGeometry(RX, R.tube, 14, 96), matFrame);
+  hoop.position.y = CY; hoop.scale.set(1, RY / RX, 1); g.add(hoop);
+  const hoopGlow = new THREE.Mesh(new THREE.TorusGeometry(RX, R.tube * 2.0, 8, 72), matRedSoft);
+  hoopGlow.position.y = CY; hoopGlow.scale.set(1, RY / RX, 1); g.add(hoopGlow);
 
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("255,45,85"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.20, toneMapped: false }));
-  glow.position.y = hoopCY; glow.scale.set(0.86, 0.86, 1); g.add(glow);
-  g.userData.glow = { haloOpacity: +glow.material.opacity.toFixed(3), haloScale: 0.86, softOpacity: +matRedSoft.opacity.toFixed(3),
-    hoopGlowTube: 0.034, filmOpacity: +matFilm.opacity.toFixed(3), coreColor: "#" + new THREE.Color(RED).getHexString(),
+  // 5) 스트링 — 후프 안 + 브릿지 위로만 (목 창 안으로 새지 않는다)
+  const bed = new THREE.Mesh(buildStringBed(R, RX, RY, CY), matString);
+  bed.renderOrder = 2; g.add(bed);
+
+  // 6) 하늘빛 옅은 헤일로
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture("255,45,85"), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.11, toneMapped: false }));
+  glow.position.y = CY; glow.scale.set(0.84, 0.84, 1); g.add(glow);
+  g.userData.glow = { haloOpacity: +glow.material.opacity.toFixed(3), haloScale: 0.84, softOpacity: +matRedSoft.opacity.toFixed(3),
+    hoopGlowTube: +(R.tube * 2.0).toFixed(4), filmOpacity: 0, coreColor: "#" + new THREE.Color(0xf2334f).getHexString(),
     haloOpacity_310: 0.50, softOpacity_310: 0.22, filmOpacity_310: 0.14, hoopGlowTube_310: 0.046, haloScale_310: 1.05 };
+  // v3.12 실측 치수(검증용) — 로컬 단위와 미터
+  g.userData.dims = { totalLocal: +(R.total).toFixed(4), totalM: +(R.total * 0.5641216).toFixed(4), hoopW_M: +( (RX + R.tube) * 2 * 0.5641216).toFixed(4), hoopL_M: +((RY + R.tube) * 2 * 0.5641216).toFixed(4),
+    gripM: +((R.gripTop - R.buttH) * 0.5641216).toFixed(4), hoopCY: +CY.toFixed(4), bridgeY: R.bridgeY, windowBottomY: R.collarEnd, armJoinY: R.armJoin[1] };
   return g;
 }
 
@@ -912,6 +1032,8 @@ function renderSceneAt(f, ui) {
   applyRightHand(rig, fr.hand, null);
   if (fr.racket) {
     const Sg = new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
+    const Nk = new THREE.Vector3(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]);
+    const Xk = new THREE.Vector3().crossVectors(Sg, Nk).normalize();   // v3.12: 랙 로컬 +X(폭 방향) 월드 — 왼손 목 랩용
     applyGripWrap(rig, Sg, fr.racket.butt, fr.racket.grip, { racketScale: DIM.racketScale });
     // v2.1: 양손 백핸드(bh2) — 왼팔 연속 2-bone IK가 왼손을 핸들에 고정(포인트는 이미 베이크된 nominal pts에 포함), 여기서는
     //       왼손 방향 + 5손가락 감기를 적용한다. 손목↔핸들 거리 기반 가중치: 붙어 있으면 1(≤4.6 cm), 늦은 피니시 릴리스에서 0(≥7.0 cm).
@@ -922,7 +1044,7 @@ function renderSceneAt(f, ui) {
       const qq = Bp.clone().addScaledVector(Sg, rv.dot(Sg));
       const dd = hlP.distanceTo(qq);
       const wl = leftGripWeight(dd);
-      if (wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl, racketScale: DIM.racketScale, throat: motion.meta.leftGrip.mode === "throat" });
+      if (wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl, racketScale: DIM.racketScale, throat: motion.meta.leftGrip.mode === "throat", axisX: Xk });
     }
   }
   // v3.4 P0: v3.1 시선 덮어쓰기(applyHeadLook weight 1 · bBall=0 → dLook=+X) 제거.

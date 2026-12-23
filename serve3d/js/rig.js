@@ -230,16 +230,8 @@ export function applyGripWrap(rig, S, butt, G, opts) {
   const Bp = new THREE.Vector3(butt[0], butt[1], butt[2]);
   const Gp = new THREE.Vector3(G[0], G[1], G[2]);
   const wp = new THREE.Vector3();
-  // 핸들 표면 반지름(버트캡에서 거리 sAlong): 랙 로컬 그립 원통 + 토러스링
-  const handleR = (along) => {
-    const y = along / scale;                     // 랙 로컬 y
-    if (y < 0.02) return 0.034 * scale;          // 버트캡
-    let r = (0.031 - (0.031 - 0.026) * ((Math.max(0.01, Math.min(0.51, y)) - 0.01) / 0.50)) * scale;
-    for (const ry of [0.055, 0.17, 0.285, 0.40]) {
-      if (Math.abs(y - ry) < 0.014) r = Math.max(r, 0.0335 * scale);
-    }
-    return r;
-  };
+  // 핸들 표면 반지름(버트캡에서 거리 along) — v3.12: 화이트 오버그립 원통(0.02→0.337 로컬)과 같은 프로파일
+  const handleR = (along) => racketRadiusAt(along, scale, false);
   for (const f of Object.keys(rig.fingers || {})) {
     const F = rig.fingers[f];
     const b1 = rig.bones[F.names[0]];
@@ -301,20 +293,73 @@ export function applyGripWrap(rig, S, butt, G, opts) {
 // 라디얼에서 51° 기울어짐 — 오른손 실측 프레임에서 p·(−e)=cos51=0.6291 상수), 왼손 5손가락을
 // applyGripWrap 와 같은 원-접선 솔버로 핸들에 감는다. 손가락 베이스 01 위치가 오른손처럼 축 가까이에 온다.
 // 멀 때(늦은 피니시 릴리스)는 weight 0 → 실측 손 자세 유지. o.weight ∈ [0,1] 로 slerp.
-// v2.3: 라켓 표면 반지름 프로파일 (along: 버트캡→헤드 정규화 거리, scale: racketScale)
-//  · throat=false: 그립 원통(0.01~0.51 로컬) + 토러스 링 — 기존 applyGripWrap/applyLeftGrip 과 동일
-//  · throat=true : 그립 → 샤프트(0.51~0.73 로컬) → 요크/후프 하단 엔벨로프 — 원핸드 백 왼손 라켓 목(throat) 랩용
+// ── v3.12: 라켓 프로파일 — 오픈 V자 목(요크)·브릿지·화이트 오버그립 (메시 로컬 단위) ──────────
+//   로컬 1 = rig 정규화 단위 1.28(racketScale) × 0.44072 m = 0.56412 m.  app.js makeNeonRacket 이
+//   이 수치 그대로 지오메트리를 만들고, 아래 racketRadiusAt 이 같은 단면을 손가락 랩 반지름으로 쓴다.
+//   · 버트캡(0~0.024) → 화이트 오버그립(0.024~0.3368 = 19.0 cm) → 다크 마감 테이프(0.3368~0.3620)
+//   · V자 목 팔: 칼라(0.362)에서 갈라져 후프 아래 양옆(t=33°, 0.1112, 0.6749)으로 합류
+//   · 후프: 25.0 cm × 34.0 cm 타원(중심 0.9129) · 전체 길이 0.685 m (1.21428 로컬)
+export const RACKET_DIM = Object.freeze({
+  m2l: 1 / (0.44072 * 1.28),   // 1 m = 1.772667 로컬
+  total: 0.685 * (1 / (0.44072 * 1.28)),     // 1.214277
+  hoopW: 0.250 * (1 / (0.44072 * 1.28)),     // 0.443167 (외곽 폭)
+  hoopL: 0.340 * (1 / (0.44072 * 1.28)),     // 0.602707 (외곽 길이)
+  tube: 0.0175,                               // 후프·목 빔 반지름
+  gripR0: 0.0315, gripR1: 0.0295,            // 오버그립 아래→위 반지름
+  buttH: 0.024, buttR: 0.0345,
+  gripTop: 0.336807,                          // 0.190 m — 오버그립 끝(다크 칼라 시작)
+  collarEnd: 0.3620, collarR1: 0.0285,
+  bridgeY: 0.688, bridgeBow: 0.012, bridgeHalf: 0.138, bridgeR: 0.0145,
+  // V자 목 팔 중심선 [x(±), y] 와이어프레임 — app.js CatmullRom 곡선 제어점과 같은 순서
+  armPts: [[0.0145, 0.3620], [0.0377, 0.4742], [0.0608, 0.5696], [0.0853, 0.6366], [0.1112, 0.6749]],
+  armY0: 0.3620, armY1: 0.6749, armX0: 0.0145, armR0: 0.0190, armR1: 0.0175,
+  armJoin: [0.1335, 0.6950]                    // 곡선 끝(후프 튜브 안쪽, 합류점 접선 방향) — 합류점은 armPts 마지막
+});
+
+// v3.12: 라켓 표면 반지름 프로파일 (along: 버트캡→헤드 rig 정규화 거리, scale: racketScale)
+//  · throat=false: 버트캡 + 화이트 오버그립 원통
+//  · throat=true : 그립 → 칼라 → V자 목 두 팔의 외곽 엔벨로프(축→팔 바깥면) → 후프 하단 타원
+//    (원핸드 백 왼손은 applyLeftGrip 이 o.axisX 와 함께 racketArmAt 으로 왼쪽 팔 하나를 직접 감는다 —
+//     이 엔벨로프는 gripCheck 진단·범용 랩용)
 export function racketRadiusAt(along, scale, throat) {
+  const R = RACKET_DIM;
   const y = along / scale;
-  if (y < 0.02) return 0.034 * scale;
-  if (!throat || y <= 0.51) {
-    let r = (0.031 - (0.031 - 0.026) * ((Math.max(0.01, Math.min(0.51, y)) - 0.01) / 0.50)) * scale;
-    for (const ry of [0.055, 0.17, 0.285, 0.40]) if (Math.abs(y - ry) < 0.014) r = Math.max(r, 0.0335 * scale);
-    return r;
+  if (y < R.buttH + 0.002) return R.buttR * scale;                       // 버트캡
+  if (y <= R.gripTop) {                                                   // 화이트 오버그립
+    const u = Math.max(0, Math.min(1, (y - R.buttH) / (R.gripTop - R.buttH)));
+    return (R.gripR0 + (R.gripR1 - R.gripR0) * u) * scale;
   }
-  // 목(throat) 구간: 샤프트 원통(0.020→0.017 로컬) 그대로 — 요크·후프 하단은 얇은 바(≈0.016)라 같은 반경대로 감싼다
-  const rs = (0.020 - 0.003 * Math.max(0, Math.min(1, (y - 0.51) / 0.22))) * scale;
-  return Math.max(rs, 0.017 * scale);
+  if (!throat) return R.gripR1 * scale;
+  if (y <= R.collarEnd) {                                                 // 다크 칼라 테이퍼
+    const u = (y - R.gripTop) / (R.collarEnd - R.gripTop);
+    return (R.gripR1 + (R.collarR1 - R.gripR1) * u) * scale;
+  }
+  if (y <= R.armY1) {                                                     // V자 목 팔 엔벨로프
+    const a = racketArmAt(y);
+    return (a.x + a.r) * scale;
+  }
+  // 요크 위(브릿지·후프 하단): 타원 후프 중심선 + 빔 반지름
+  const RX = R.hoopW / 2 - R.tube, RY = R.hoopL / 2 - R.tube, CY = R.total - R.hoopL / 2;
+  const dy = (y - CY) / RY;
+  const k = Math.max(0, 1 - dy * dy);
+  return (RX * Math.sqrt(k) + R.tube) * scale;
+}
+
+// v3.12: V자 목 팔 하나의 중심선 반지름 x(y) 와 빔 반지름 r(y) (랙 로컬 y).
+//   app.js 의 CatmullRom 팔 곡선과 같은 제어점·같은 반지름 함수를 쓴다 —
+//   원핸드 백 왼손(throat 랩)이 축 주변 원통이 아니라 실제 왼쪽 팔 둘레를 감싸도록.
+export function racketArmAt(y) {
+  const R = RACKET_DIM, pts = R.armPts;
+  const y1 = pts[pts.length - 1][1];
+  const u = Math.max(0, Math.min(1, (y - R.armY0) / (R.armY1 - R.armY0)));
+  const r = R.armR0 + (R.armR1 - R.armR0) * u;
+  if (y <= R.armY0) return { x: R.armX0, r: r };
+  if (y >= y1) return { x: pts[pts.length - 1][0], r: r };
+  let i = 0;
+  while (i < pts.length - 2 && y > pts[i + 1][1]) i++;
+  const a = pts[i], b = pts[i + 1];
+  const t = Math.max(0, Math.min(1, (y - a[1]) / (b[1] - a[1])));
+  return { x: a[0] + (b[0] - a[0]) * t, r: r };
 }
 
 export function applyLeftGrip(rig, S, butt, opts) {
@@ -359,8 +404,17 @@ export function applyLeftGrip(rig, S, butt, opts) {
       const L = F.L[k];
       const relp = p.clone().sub(Bp);
       const along = relp.dot(Sx);
-      const Rc = handleR(along) + F.rf;
-      const c = Bp.clone().addScaledVector(Sx, along);
+      let Rc, c;
+      if (o.throat && o.axisX) {
+        // v3.12: 오픈 V자 목 — 손가락이 속한 쪽(side)의 목 팔 중심선 둘레를 감는다.
+        const arm = racketArmAt(along / scale);
+        const side = relp.dot(o.axisX) >= 0 ? 1 : -1;
+        c = Bp.clone().addScaledVector(Sx, along).addScaledVector(o.axisX, side * arm.x * scale);
+        Rc = (arm.r + F.rf) * scale;
+      } else {
+        Rc = handleR(along) + F.rf;
+        c = Bp.clone().addScaledVector(Sx, along);
+      }
       const rvec = p.clone().sub(c);
       const D = Math.max(1e-6, rvec.length());
       const er = rvec.clone().divideScalar(D);
