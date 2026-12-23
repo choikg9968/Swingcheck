@@ -81,7 +81,8 @@ async function fetchWithProgress(url, onProgress, o, expectedBytes) {
       if (onProgress) onProgress(got, total);
     }
   } catch (e) {
-    try { reader.cancel(); } catch (e2) { /* ignore */ }
+    // 취소·중단으로 스트림이 에러 상태면 reader.cancel() 이 거절된 Promise 를 돌려준다 → 반드시 소비한다(unhandled rejection 방지).
+    try { const p = reader.cancel(); if (p && typeof p.catch === "function") p.catch(() => {}); } catch (e2) { /* ignore */ }
     if (isCancelledOpt(o) || (e && e.name === "AbortError")) throw cancelledError();
     throw e;
   }
