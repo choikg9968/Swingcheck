@@ -113,9 +113,12 @@ export function phaseFracAtP(tl, p) {
 // u[4]=tImpact ↔ s[4]=CONTACT 앵커가 정확히 대응한다(0 ms 드리프트).
 export function standardAnchors(stages, N) {
   if (!stages || !stages.length) return null;
-  const f = stages.map(s => s.frame);
+  // 2026-12-23 v4.3: 서브에 맨 앞 READY(준비) 단계가 추가돼 6단계가 됐다 — 토스·트로피·드롭·컨택트·피니시
+  //  5단계 기준 매핑(사용자 7국면 ↔ 표준 앵커)을 그대로 유지하려면 READY 를 빼고 계산한다.
+  const st = (stages.length >= 6 && stages[0].key === "ready" && stages[1].key === "toss") ? stages.slice(1) : stages;
+  const f = st.map(s => s.frame);
   const mid = (a, b) => Math.round((a + b) / 2);
-  const a = (stages.length >= 5)
+  const a = (st.length >= 5)
     ? [0, f[0] > 0 ? f[0] : Math.max(1, mid(f[0], f[1])), f[1], f[2], f[3], mid(f[3], f[4]), f[4], N]
     : [0, Math.max(1, mid(f[0], f[1])), f[1], mid(f[1], f[2]), f[2], mid(f[2], f[3]), f[3], N];
   // 엄격 증가(방어): 단계 프레임이 붙어 있어도 정지 구간이 생기지 않게

@@ -3,7 +3,7 @@
 // 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
 //  · 상단 스윙 전환 바(한 페이지 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
 import * as THREE from "../../vendor/three.module.js";
-import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, RACKET_DIM } from "./rig.js";
+import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
 import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
 
@@ -1023,10 +1023,208 @@ function ribbonSpeedNorm(speed, fk) {
   state.ribbonClamp = { fk, raw: +raw.toFixed(4), soft: +soft.toFixed(4), w: +w.toFixed(3), out: +out.toFixed(4), v0 };
   return out;
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// v4.3 (2026-12-23) 서브 런타임 뷰 보정 — serve_v42.bin(441×247 float32)은 손대지 않는다
+//   ① READY 준비 자세(0 ~ 0.24 s): 실측 모캡 왼손목은 스트링 베드 한가운데(샤프트 along 53 cm·면 ±4 cm)
+//      에 있어 왼손이 그물을 뚫고 공도 요크(목)가 아닌 스트링 위(along 35 cm·z +2.6 cm)에 떠 보였다
+//      (사용자 캡처 2026-12-23 21:11). 왼팔 2본 IK로 왼손목을 V자 목 바깥(along 30 cm·x −6.5 cm)에,
+//      공을 요크 옆(along 37.5 cm·x −10.5 cm·z +1.5 cm)에 두고 — 손은 공 쪽을 향하고 손목은 자연스럽게 —
+//      0.06 → 0.24 s smootherstep 으로 실측 모캡(토스 준비 동작)에 되돌린다. 토스 릴리스(0.41 s) 전에 완전히 모캡.
+//   ② 스윙 궤적의 국소 꺾임(kink): 실측 오른팔 채널에는 0.24·0.41·0.70·0.96·1.10·1.26 s 에서 10 ms 만에
+//      40~130° 방향 반전(가속 250~530 m/s²)이 박혀 있다 — 그 지점만 국소 가우시안 시간평활(σ 10~24 ms)로
+//      둥글게 만든다. 컨택트 가속 구간(1.30~1.42 s)은 그대로 둔다.
+//   ③ FINISH(컨택트 후): 실측 팔로스루는 랙헤드가 y −0.53 m(1.61 s) → +0.01 m(1.86 s) → −0.35 m(2.17 s) 로
+//      3번 오르내리는 '출렁임'이 있다(사용자 지적 2026-12-23). 1.60 s 부터 시간 진행을 부드럽게 감속해
+//      1.74 s(몸 앞 왼쪽 낮게 감긴 팔로스루 자세)에서 멈추고, 그 자세를 흉추 프레임 기준으로 고정한다 —
+//      라켓암이 몸을 따라 조용히 정착하는 밸런스 피니시.
+// ═══════════════════════════════════════════════════════════════════════════
+const SRV = {
+  hold: { fA: 60, fB: 240, wrist: { along: 30.0, x: -10.0, z: -2.0 }, ball: { along: 37.5, x: -10.5, z: 1.5 } },
+  smooth: { step: 0.0025, K: 12, bells: [
+    { c: 0.238, s: 0.010, w: 0.016 },     // READY→TOSS 테이크백 시작 (왼손목 방향 반전)
+    { c: 0.410, s: 0.010, w: 0.016 },     // 테이크백 바닥
+    { c: 0.700, s: 0.024, w: 0.030 },     // TOSS→TROPHY 손목 꺾임(10 ms 60~130°)
+    { c: 0.962, s: 0.016, w: 0.022 },     // TROPHY 정점 반전
+    { c: 1.095, s: 0.014, w: 0.022 },     // DROP 시작
+    { c: 1.258, s: 0.010, w: 0.016 },     // DROP 바닥
+  ] },
+  finish: { t0: 1.60, dur: 0.28, tS: 1.74 },
+  CM: 1 / 44.072,                          // cm → rig unit (1 rig unit = 44.072 cm)
+};
+const SRV_ARM_KEYS = ["el", "wr", "ix", "pk", "th", "m", "p", "butt", "head", "shaft", "normal"];
+const SRV_ARM_PTS = { el: 14, wr: 16, ix: 20, pk: 18, th: 22 };
+
+function srvSmoothSigma(t) {
+  let s = 0;
+  for (const b of SRV.smooth.bells) { const d = (t - b.c) / b.w; s += b.s * Math.exp(-0.5 * d * d); }
+  return s;
+}
+// 오른팔·손·라켓 채널을 월드(리프트 포함) 좌표로 읽는다
+function srvArmWorldAt(t) {
+  const fr = motion.sampleAtTime(t);
+  const lift = fr.liftY || 0;
+  const G = i => new THREE.Vector3(fr.nominalPts[i].x, fr.nominalPts[i].y + lift, fr.nominalPts[i].z);
+  return {
+    el: G(14), wr: G(16), ix: G(20), pk: G(18), th: G(22),
+    m: new THREE.Vector3(fr.hand.m[0], fr.hand.m[1], fr.hand.m[2]).normalize(),
+    p: new THREE.Vector3(fr.hand.p[0], fr.hand.p[1], fr.hand.p[2]).normalize(),
+    butt: new THREE.Vector3(fr.racket.butt[0], fr.racket.butt[1], fr.racket.butt[2]),
+    head: new THREE.Vector3(fr.racket.head[0], fr.racket.head[1], fr.racket.head[2]),
+    shaft: new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize(),
+    normal: new THREE.Vector3(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]).normalize(),
+  };
+}
+// ② 국소 가우시안 시간평활 — fr 의 오른팔·손·라켓 채널을 제자리에서 바꾼다
+function srvSmoothArm(fr, t) {
+  const sig = srvSmoothSigma(t);
+  if (!(sig > 0.0012)) return;
+  const dt = SRV.smooth.step, K = SRV.smooth.K, dur = motion.duration;
+  const acc = {};
+  for (const k of SRV_ARM_KEYS) acc[k] = new THREE.Vector3();
+  let ws = 0;
+  for (let i = -K; i <= K; i++) {
+    const tk = Math.min(dur, Math.max(0, t + i * dt));
+    const wk = Math.exp(-0.5 * Math.pow(i * dt / sig, 2));
+    const a = srvArmWorldAt(tk);
+    for (const k of SRV_ARM_KEYS) acc[k].addScaledVector(a[k], wk);
+    ws += wk;
+  }
+  const lift = fr.liftY || 0;
+  for (const k of SRV_ARM_KEYS) acc[k].divideScalar(ws);
+  const setW = (i, v) => { fr.nominalPts[i] = { x: v.x, y: v.y - lift, z: v.z }; if (i === 14 || i === 16) fr.pts[i] = { x: v.x, y: v.y, z: v.z }; };
+  for (const k in SRV_ARM_PTS) setW(SRV_ARM_PTS[k], acc[k]);
+  const m = acc.m.normalize(), p = acc.p.addScaledVector(m, -acc.p.dot(m)).normalize();
+  fr.hand = { m: [m.x, m.y, m.z], p: [p.x, p.y, p.z] };
+  const sh = acc.shaft.normalize(), nm = acc.normal.addScaledVector(sh, -acc.normal.dot(sh)).normalize();
+  fr.racket.butt = acc.butt.toArray(); fr.racket.head = acc.head.toArray();
+  fr.racket.shaft = [sh.x, sh.y, sh.z]; fr.racket.normal = [nm.x, nm.y, nm.z];
+  fr.shaft = sh.clone(); fr.face = nm.clone();
+}
+
+// ① READY 왼손·공 요크 고정 (f < 240 에서만)
+function srvReadyHold(fr, f) {
+  const H = SRV.hold;
+  const w = 1 - smootherstep01(H.fA, H.fB, f);
+  if (w <= 1e-4) return;
+  const lift = fr.liftY || 0;
+  const rk = fr.racket;
+  const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+  const Y = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+  const Z = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]); Z.addScaledVector(Y, -Z.dot(Y)).normalize();
+  const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
+  const cm = SRV.CM;
+  const rkPt = (o) => B.clone().addScaledVector(Y, o.along * cm).addScaledVector(X, o.x * cm).addScaledVector(Z, o.z * cm);
+  const ballT = rkPt(H.ball), wristT = rkPt(H.wrist);
+  const wp = (i) => new THREE.Vector3(fr.nominalPts[i].x, fr.nominalPts[i].y + lift, fr.nominalPts[i].z);
+  const shoL = wp(11), el0 = wp(13), wr0 = wp(15), ix0 = wp(19);
+  // 도달 한계 클램프(팔 길이 안) 후 2본 IK
+  const delta = wristT.clone().sub(shoL), dl = delta.length();
+  const maxR = (DIM.upperArm + DIM.foreArm) * 0.995, minR = Math.abs(DIM.upperArm - DIM.foreArm) + 1e-3;
+  const wristC = shoL.clone().addScaledVector(delta.divideScalar(Math.max(1e-9, dl)), Math.max(minR, Math.min(maxR, dl)));
+  // 팔꿈치 pole: 손 방향(h)을 몸통→손목 축에 수직으로 뺀 반대쪽 — 전완이 손 방향과 가장 정렬되는(손목 굴곡 최소) 해.
+  //  실측 팔꿈치 방향을 pole 로 쓰면 전완이 라켓 뒤(−z)에서 나와 손이 90° 이상 꺾였다.
+  const dirToW = wristC.clone().sub(shoL).normalize();
+  const h0 = ballT.clone().sub(wristC).normalize();
+  const pole = h0.clone().addScaledVector(dirToW, -h0.dot(dirToW)).negate();
+  if (pole.lengthSq() < 1e-6) pole.copy(el0).sub(shoL);
+  const ik = solveTwoBoneIK(shoL, wristC, DIM.upperArm, DIM.foreArm, pole);
+  const handDir = ballT.clone().sub(wristC).normalize();
+  const ixT = wristC.clone().addScaledVector(handDir, DIM.handLen);
+  const setW = (i, v) => { fr.nominalPts[i] = { x: v.x, y: v.y - lift, z: v.z }; fr.pts[i] = { x: v.x, y: v.y, z: v.z }; };
+  setW(13, el0.clone().lerp(ik.elbow, w));
+  setW(15, wr0.clone().lerp(wristC, w));
+  setW(19, ix0.clone().lerp(ixT, w));
+  const b0 = fr.ball;
+  fr.ball = [b0[0] + (ballT.x - b0[0]) * w, b0[1] + (ballT.y - b0[1]) * w, b0[2] + (ballT.z - b0[2]) * w];
+}
+
+// ③ FINISH 출렁임 감쇠 — 흉추 프레임 기준 시간 정지(1.60 → 1.74 s 감속, 이후 고정)
+function srvFinishWarp(t) {
+  // s(t) = t0 + ∫0^τ (1 − smootherstep(x / D)) dx : 속도 1 에서 시작해 매끄럽게 0 으로 감속(과속 없음)
+  //  τ=D 에서 s = t0 + D/2 (= 1.74 s) 로 멈추고, 그 뒤로는 그 시점 자세를 흉추 프레임에 고정한다.
+  const F = SRV.finish;
+  if (t <= F.t0) return t;
+  const tau = Math.min(F.dur, t - F.t0), u = tau / F.dur;
+  return F.t0 + tau - F.dur * (Math.pow(u, 6) - 3 * Math.pow(u, 5) + 2.5 * Math.pow(u, 4));
+}
+function srvChestBasis(fr, lift) {
+  const U = new THREE.Vector3(fr.frame.chestUp[0], fr.frame.chestUp[1], fr.frame.chestUp[2]).normalize();
+  const R = new THREE.Vector3(fr.frame.shoRight[0], fr.frame.shoRight[1], fr.frame.shoRight[2]);
+  R.addScaledVector(U, -R.dot(U)).normalize();
+  const F = new THREE.Vector3().crossVectors(U, R).normalize();
+  const a = fr.nominalPts[11], b = fr.nominalPts[12];
+  const o = new THREE.Vector3((a.x + b.x) / 2, (a.y + b.y) / 2 + lift, (a.z + b.z) / 2);
+  return { o, F, R, U };
+}
+function srvMapPos(p, bS, bT) {
+  const d = p.clone().sub(bS.o);
+  return bT.o.clone().addScaledVector(bT.F, d.dot(bS.F)).addScaledVector(bT.R, d.dot(bS.R)).addScaledVector(bT.U, d.dot(bS.U));
+}
+function srvMapDir(v, bS, bT) {
+  return new THREE.Vector3().addScaledVector(bT.F, v.dot(bS.F)).addScaledVector(bT.R, v.dot(bS.R)).addScaledVector(bT.U, v.dot(bS.U));
+}
+function srvFinishHold(fr, t) {
+  const F = SRV.finish;
+  if (t <= F.t0) return;
+  const s = srvFinishWarp(t);
+  let base;
+  if (Math.abs(s - t) < 1e-9) base = fr;
+  else { base = motion.sampleAtTime(s); srvSmoothArm(base, s); }
+  const liftB = base.liftY || 0, liftT = fr.liftY || 0;
+  const bS = srvChestBasis(base, liftB), bT = srvChestBasis(fr, liftT);
+  const setW = (i, v) => { fr.nominalPts[i] = { x: v.x, y: v.y - liftT, z: v.z }; if (i === 14 || i === 16) fr.pts[i] = { x: v.x, y: v.y, z: v.z }; };
+  for (const k in SRV_ARM_PTS) {
+    const q = base.nominalPts[SRV_ARM_PTS[k]];
+    const p = new THREE.Vector3(q.x, q.y + liftB, q.z);
+    setW(SRV_ARM_PTS[k], srvMapPos(p, bS, bT));
+  }
+  const m = srvMapDir(new THREE.Vector3(base.hand.m[0], base.hand.m[1], base.hand.m[2]), bS, bT).normalize();
+  const p = srvMapDir(new THREE.Vector3(base.hand.p[0], base.hand.p[1], base.hand.p[2]), bS, bT);
+  p.addScaledVector(m, -p.dot(m)).normalize();
+  fr.hand = { m: [m.x, m.y, m.z], p: [p.x, p.y, p.z] };
+  const rk = base.racket;
+  const butt = srvMapPos(new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]), bS, bT);
+  const head = srvMapPos(new THREE.Vector3(rk.head[0], rk.head[1], rk.head[2]), bS, bT);
+  const sh = srvMapDir(new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]), bS, bT).normalize();
+  const nm = srvMapDir(new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]), bS, bT);
+  nm.addScaledVector(sh, -nm.dot(sh)).normalize();
+  fr.racket.butt = butt.toArray(); fr.racket.head = head.toArray();
+  fr.racket.shaft = [sh.x, sh.y, sh.z]; fr.racket.normal = [nm.x, nm.y, nm.z];
+  fr.shaft = sh.clone(); fr.face = nm.clone();
+}
+
+// 서브 뷰 프레임 — renderSceneAt · state() · 검증 API 가 모두 이 함수를 쓴다
+function serveViewAt(f) {
+  const t = f / motion.fps;
+  const fr = motion.sampleAtTime(t);
+  if (currentStroke !== "serve") return fr;
+  srvSmoothArm(fr, t);
+  srvReadyHold(fr, f);
+  srvFinishHold(fr, t);
+  return fr;
+}
+// 리본(랙헤드 잔상)용 — 뷰 보정된 랙헤드 경로를 5 ms 노트 격자에 미리 계산해 둔다
+function buildServeViewRibbon(m) {
+  const K = m.knots, stepMs = m.knotStepMs;
+  const pos = new Float64Array(K * 3), spd = new Float64Array(K);
+  for (let k = 0; k < K; k++) {
+    const fr = serveViewAt(k * stepMs);           // virtual frame = ms
+    const h = fr.racket.head;
+    pos[k * 3] = h[0]; pos[k * 3 + 1] = h[1]; pos[k * 3 + 2] = h[2];
+  }
+  for (let k = 0; k < K; k++) {
+    const a = Math.max(0, k - 1), b = Math.min(K - 1, k + 1), dt = (b - a) * stepMs / 1000;
+    spd[k] = Math.hypot(pos[b * 3] - pos[a * 3], pos[b * 3 + 1] - pos[a * 3 + 1], pos[b * 3 + 2] - pos[a * 3 + 2]) / dt * RIG_UNIT_M;
+  }
+  m.viewHeadAtKnot = pos; m.viewSpeedAtKnot = spd;
+  m.viewHeadAt = (f) => { const h = serveViewAt(f).racket.head; return [h[0], h[1], h[2]]; };
+}
+
 function renderSceneAt(f, ui) {
   const t = f / motion.fps;
   fitCamera();
-  const fr = motion.sampleAtTime(t);
+  const fr = serveViewAt(f);
   applyPose(rig, fr.nominalPts, fr.frame);
   if (fr.liftY) { rig.group.position.y += fr.liftY; rig.group.updateMatrixWorld(true); }
   applyRightHand(rig, fr.hand, null);
@@ -1116,12 +1314,14 @@ function renderSceneAt(f, ui) {
     const samples = [], speeds = [];
     const step = 5, K = motion.knots;               // 5 ms = one spline knot
     const k0 = Math.ceil(lo / step), k1 = Math.floor(hi / step);
+    const HK = (currentStroke === "serve" && motion.viewHeadAtKnot) ? motion.viewHeadAtKnot : motion.headAtKnot;
+    const SK = (currentStroke === "serve" && motion.viewSpeedAtKnot) ? motion.viewSpeedAtKnot : motion.speedAtKnot;
     for (let k = Math.max(0, k0); k <= Math.min(K - 1, k1); k++) {
       const o = k * 3;
-      samples.push(new THREE.Vector3(motion.headAtKnot[o], motion.headAtKnot[o + 1], motion.headAtKnot[o + 2]));
-      speeds.push(ribbonSpeedNorm(motion.speedAtKnot[k], k * step));
+      samples.push(new THREE.Vector3(HK[o], HK[o + 1], HK[o + 2]));
+      speeds.push(ribbonSpeedNorm(SK[k], k * step));
     }
-    const hl = motion.headAt(hi);
+    const hl = (currentStroke === "serve" && motion.viewHeadAt) ? motion.viewHeadAt(hi) : motion.headAt(hi);
     samples.push(new THREE.Vector3(hl[0], hl[1], hl[2]));
     speeds.push(speeds.length ? speeds[speeds.length - 1] : 0);
     if (samples.length >= 2) {
@@ -1848,6 +2048,7 @@ async function switchStroke(id) {
   currentStroke = id;
   motion = data.motion;
   STAGES = data.stages;
+  if (id === "serve" && motion.knots && !motion.viewHeadAtKnot) buildServeViewRibbon(motion);
   fit.frames = null; fit.cache = null;
   buildFitPoints();
   buildGuideTubes();
@@ -2581,9 +2782,20 @@ window.__pro = {
         camAzDeg: state.camAzDeg === null ? null : +state.camAzDeg.toFixed(3), standalone: !EMBED, align: !!state.alignCfg }
     };
   },
+  // v4.3: 서브 런타임 뷰 보정(serveViewAt)이 적용된 프레임 — 렌더에 실제로 쓰이는 값(검증용)
+  viewFrame(f) {
+    const ff = Math.max(0, Math.min(motion.N, f === undefined ? state.frame : f));
+    const fr = currentStroke === "serve" ? serveViewAt(ff) : motion.sampleAtTime(ff / motion.fps);
+    const lift = fr.liftY || 0;
+    const W = (i) => { if (i <= 22) { const q = fr.nominalPts[i]; return [q.x, q.y + lift, q.z]; } const p = fr.pts[i]; return [p.x, p.y, p.z]; };
+    return { frame: ff, t: ff / motion.fps, racket: JSON.parse(JSON.stringify(fr.racket)), hand: JSON.parse(JSON.stringify(fr.hand)),
+      ball: fr.ball.slice(), shaft: fr.shaft.toArray(), face: fr.face.toArray(), liftY: lift,
+      world: { 11: W(11), 12: W(12), 13: W(13), 14: W(14), 15: W(15), 16: W(16), 17: W(17), 18: W(18), 19: W(19), 20: W(20), 21: W(21), 22: W(22), 27: W(27), 28: W(28) },
+      srv: { hold: SRV.hold, finish: SRV.finish, bells: SRV.smooth.bells, sigma: +srvSmoothSigma(ff / motion.fps).toFixed(5), warpS: +srvFinishWarp(ff / motion.fps).toFixed(4) } };
+  },
   state() {
     const i = stageIndexForFrame(state.frame);
-    const fr = motion ? motion.sampleAtTime(state.frame / motion.fps) : null;
+    const fr = motion ? (currentStroke === "serve" ? serveViewAt(state.frame) : motion.sampleAtTime(state.frame / motion.fps)) : null;
     return {
       frame: state.frame, t: state.frame / (motion ? motion.fps : 1000), virtualFrame: state.frame, stage: i, stageKey: STAGES[i].key, az: state.az / D2R, el: state.el,
       zoom: state.zoom, camDist: state.camDist, camTarget: state.camTarget.toArray(), mirror: state.mirror,

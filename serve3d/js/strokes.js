@@ -162,7 +162,18 @@ export function buildServeStages(meta) {
   const bm = M.ball;
   const rng = (a, b) => [a, b];
   return withKo([
-    { key: "toss", num: 1, en: "TOSS", frame: S.toss, range: rng(0, Math.round((S.toss + S.trophy) / 2)), ribbon: 0,
+    // 2026-12-23 v4.3: READY(준비) 단계 추가 — 0 ~ 토스 릴리스(S.toss=410) 전까지는 토스가 아직 일어나지 않은 자세다.
+    //   그 전에는 TOSS 단계의 "토스 손이 공을 떠나 보냅니다 / TOSS ARM·RELEASE" 콜아웃이 참이 아니어서
+    //   t=0.000 s(준비 자세)에 릴리스 수치가 뜨던 문제를 없앴다. 왼손이 공을 라켓 요크(목) 바깥에 대고 있는 자세.
+    { key: "ready", num: 1, en: "READY", frame: 0, range: rng(0, Math.max(0, S.toss - 1)), ribbon: 0,
+      desc: "스탠스와 그립을 잡고 왼손으로 공을 라켓 요크(목) 바깥에 대고 토스를 준비하는 자세 — 오른손은 핸들, 왼손 손가락이 공을 감쌉니다.",
+      bones: [[11, 13], [13, 15], [15, 19]],
+      rings: [],
+      callouts: [
+        { text: "BALL ON YOKE", at: { ball: true }, ringU: 0.22 },
+        { text: "GRIP READY", at: 16, ringU: 0.16 },
+      ] },
+    { key: "toss", num: 2, en: "TOSS", frame: S.toss, range: rng(S.toss, Math.round((S.toss + S.trophy) / 2)), ribbon: 0,
       desc: "토스 손이 공을 떠나 보냅니다 — 실측 왼손 감속 프레임에서 릴리스.",
       bones: [[11, 13], [13, 15], [15, 19]],
       rings: [],
@@ -170,7 +181,7 @@ export function buildServeStages(meta) {
         { text: `TOSS ARM ${r1(M.elbow.tossL)}°`, at: { mid: [13, 15] } },
         { text: `RELEASE ${bm.releaseM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
       ] },
-    { key: "trophy", num: 2, en: "TROPHY", frame: S.trophy, range: rng(Math.round((S.toss + S.trophy) / 2) + 1, Math.round((S.trophy + S.drop) / 2)), ribbon: 0,
+    { key: "trophy", num: 3, en: "TROPHY", frame: S.trophy, range: rng(Math.round((S.toss + S.trophy) / 2) + 1, Math.round((S.trophy + S.drop) / 2)), ribbon: 0,
       desc: `무릎 최대 굴곡(좌 ${r1(M.knee.flexL)}° · 우 ${r1(M.knee.flexR)}°) · 라켓 샤프트 ${r1(M.trophy.shaftDegHoriz)}° 상방 — 공은 정점에서 멈춥니다.`,
       bones: [[11, 13], [13, 15], [15, 19], [12, 14], [14, 16]],
       rings: [],
@@ -179,7 +190,7 @@ export function buildServeStages(meta) {
         { text: `SHOULDER TILT ${r1(M.shoulderTilt.trophy)}°`, at: 12, ringU: 0.16 },
         { text: `BALL APEX ${bm.apexM.toFixed(2)} m`, at: { ball: true }, ringU: 0.22 },
       ] },
-    { key: "drop", num: 3, en: "RACKET DROP", frame: S.drop, range: rng(Math.round((S.trophy + S.drop) / 2) + 1, Math.round((S.drop + S.contact) / 2)), ribbon: Math.max(80, S.drop - S.trophy),
+    { key: "drop", num: 4, en: "RACKET DROP", frame: S.drop, range: rng(Math.round((S.trophy + S.drop) / 2) + 1, Math.round((S.drop + S.contact) / 2)), ribbon: Math.max(80, S.drop - S.trophy),
       desc: `라켓 헤드가 등 뒤 최저점(${M.head.dropY_M.toFixed(2)} m) — 손목을 젖힌 채 팔이 코일링합니다.`,
       bones: [[12, 14], [14, 16]],
       rings: [],
@@ -187,7 +198,7 @@ export function buildServeStages(meta) {
         { text: `ELBOW ${r1(M.elbow.dropR)}°`, at: 14, ringU: 0.24 },
         { text: `HEAD LOW ${M.head.dropY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.24 },
       ] },
-    { key: "contact", num: 4, en: "CONTACT", frame: S.contact, range: rng(Math.round((S.drop + S.contact) / 2) + 1, Math.round((S.contact + S.finish) / 2)), ribbon: Math.max(80, S.contact - S.drop),
+    { key: "contact", num: 5, en: "CONTACT", frame: S.contact, range: rng(Math.round((S.drop + S.contact) / 2) + 1, Math.round((S.contact + S.finish) / 2)), ribbon: Math.max(80, S.contact - S.drop),
       desc: `라켓 헤드 최고속 ${M.head.peakSpeed} m/s · 최고점 ${M.head.maxY_M.toFixed(2)} m — 샤프트가 수직을 지나 앞(+${M.shaft.contact.fwdTilt}°)으로 기울는 컨택트, 면 법선 +X(타겟).`,
       bones: [[12, 14], [14, 16]],
       rings: [],
@@ -195,7 +206,7 @@ export function buildServeStages(meta) {
         { text: `HEAD ${M.head.peakSpeed} m/s · ${M.head.maxY_M.toFixed(2)} m`, at: { racket: true }, ringU: 0.26 },
         { text: `FULL REACH ${r1(M.elbow.contactR)}°`, at: { mid: [14, 16] } },
       ] },
-    { key: "finish", num: 5, en: "FINISH", frame: S.finish, range: rng(Math.round((S.contact + S.finish) / 2) + 1, N),
+    { key: "finish", num: 6, en: "FINISH", frame: S.finish, range: rng(Math.round((S.contact + S.finish) / 2) + 1, N),
       desc: `왼발이 베이스라인 안 ${M.foot.landingInsideCm} cm에 착지 — 오른발이 뒤로 차오르며 마무리.`,
       bones: [[12, 14], [14, 16]],
       rings: [],

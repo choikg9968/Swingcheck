@@ -78,11 +78,18 @@ function wristHeightAt(f, S) {
   // y가 아래이므로 골반보다 손목이 위면 hip.y - wr.y > 0
   return (h.y - wr.y) / tl;
 }
-// 타점 어깨 거상: 몸통 축(골반→어깨)과 어깨→팔꿈치가 이루는 각(0°=팔을 몸통에 붙여 내림, 180°=위로 뻗음)
+// 타점 어깨 거상: 몸통 축(골반 중심→어깨 중심)과 어깨→팔꿈치가 이루는 각(0°=팔을 몸통에 붙여 내림, 180°=위로 뻗음)
+// 2026-12-23 수정 — 기준점을 '치는 쪽 어깨 관절(rsh)'이 아니라 '양 어깨 중심'으로 잡는다.
+//  문헌의 '어깨 거상(shoulder elevation / upper arm–thorax elevation)'은 팔을 '몸통(척추) 축'과 비교한 각이다
+//  (Reid et al. 2007: upper arm–thorax elevation at impact 108.9°, Fleisig: shoulder abduction 101°, 메타분석 110.7±16.9°).
+//  옛 계산은 골반중심→오른어깨 벡터를 몸통 축으로 썼는데, 이 벡터는 서브 타점에서 어깨 거들(왼어깨가 들린 측굴)이
+//  기울어진 만큼(+25~40°, Reid 2007: shoulder alignment left lateral flexion at impact 41.7°) 가산되어
+//  실제 팔 거상보다 20~30° 크게 나왔다(페더러 실영상 149.6° vs 몸통 축 기준 118~121°).
+//  양 어깨 중심을 기준축으로 쓰면 표준 모션·스톡·조코비치·페더러가 모두 같은 정의(몸통 축 대비 팔 거상)로 측정된다.
 function shoulderElevAt(f, S) {
-  const h = hipMid(f), sh = P(f, S.sh), el = P(f, S.el);
-  if (!h || !sh || !el) return NaN;
-  return angleDeg(h, sh, el);
+  const h = hipMid(f), a = PAny(f, IDX.lsh), b = PAny(f, IDX.rsh), el = P(f, S.el);
+  if (!h || !a || !b || !el) return NaN;
+  return angleDeg(h, mid(a, b), el);
 }
 function sepAt(f) {
   const sy = shoulderYaw(f), hy = hipYaw(f);
