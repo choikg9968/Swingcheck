@@ -412,7 +412,8 @@ function renderAll(keepP, renderOpts) {
   const refN0 = r.rows.filter(x => x.status === "ref").length;
   const okN0 = r.rows.filter(x => x.status === "ok" || x.status === "edge").length;
   $("scoreSub").textContent = (r.flagged.length ? "기준 이탈 " + r.flagged.length + "개"
-      : (refN0 ? "기준 범위 안 " + okN0 + "개 · 측정 참고 " + refN0 + "개" : "모든 지표 기준 범위 안")) +
+      : (refN0 ? "기준 범위 안 " + okN0 + "개" : "모든 지표 기준 범위 안")) +
+    (refN0 ? " · 측정 참고 " + refN0 + "개" : "") +
     " · 임팩트 " + a.tImpact.toFixed(2) + "초" +
     (multi ? " · " + (state.candidate + 1) + "번째 스윙" : "");
 
