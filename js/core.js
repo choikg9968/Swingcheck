@@ -127,24 +127,118 @@ function avgAround(frames, center, fn) {
   }
   return c ? s / c : NaN;
 }
+// 3프레임 중앙값(±1) — 타점 전후처럼 자세 추적이 한 프레임 튀는 구간에서
+// 평균(±1)은 진짜 움직임까지 섞여 뭉개지고, 단일 프레임은 튐에 그대로 당한다.
+function medianAround(frames, center, fn) {
+  const v = [];
+  for (let d = -1; d <= 1; d++) {
+    const i = center + d;
+    if (i < 0 || i >= frames.length) continue;
+    const x = fn(frames[i]);
+    if (isFiniteNum(x)) v.push(x);
+  }
+  if (!v.length) return NaN;
+  v.sort((a, b) => a - b);
+  return v.length === 3 ? v[1] : (v.length === 2 ? (v[0] + v[1]) / 2 : v[0]);
+}
 
+// ── 2026-12-23: 카메라 각도 신뢰도 대조용 2D(화면) 기하 ─────────────────────
+// 단안 world 랜드마크의 깊이(z)는 관절 굴곡·몸통 회전이 화면과 나란하지 않을 때(정면/후면 카메라)
+// 신뢰할 수 없다 — 조코비치 정면 실영상에서 세계좌표 '어깨-골반 회전차'가 2°(기준 25~55°, 같은 장면의
+// 화면 투영 단서로는 ~23°), '트로피 무릎 굴곡'이 37°(2D 화면 각도는 16°, 문헌 60° 안팎)로 나왔다.
+// 그래서 같은 순간의 2D(화면) 각도·투영 길이와 대조해 크게 어긋나면 out.conf[k] = "low" 로 표시하고
+// evaluate()가 '측정 참고(ref)'로 돌려 점수·이탈 목록에서 뺀다(거짓 감점 금지).
+function pxOf(f, i, W, H, minV) {
+  const p = f && f.lm ? f.lm[i] : null;
+  if (!p) return null;
+  const v = p.visibility === undefined ? 1 : p.visibility;
+  if (v < (minV === undefined ? 0.3 : minV)) return null;
+  return { x: p.x * W, y: p.y * H };
+}
+function angle2D(a, b, c) {
+  const ux = a.x - b.x, uy = a.y - b.y, vx = c.x - b.x, vy = c.y - b.y;
+  const n = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+  if (!(n > 1e-9)) return NaN;
+  let c0 = (ux * vx + uy * vy) / n;
+  if (c0 > 1) c0 = 1; if (c0 < -1) c0 = -1;
+  return Math.acos(c0) * 180 / Math.PI;
+}
+function kneeFlex2DAt(f, W, H) {
+  const legs = [[IDX.lhip, IDX.lkn, IDX.lan], [IDX.rhip, IDX.rkn, IDX.ran]];
+  let s = 0, c = 0;
+  for (const L of legs) {
+    const a = pxOf(f, L[0], W, H), b = pxOf(f, L[1], W, H), d = pxOf(f, L[2], W, H);
+    if (!a || !b || !d) continue;
+    const ang = angle2D(a, b, d);
+    if (isFinite(ang)) { s += (180 - ang); c++; }
+  }
+  return c ? s / c : NaN;
+}
+// 어깨선·골반선이 화면에서 얼마나 줄어 보이는지(2D 길이 / (3D 길이 × px-per-m) = cos)로 회전 분리각을 추정.
+// 두 선의 화면과의 각 차이 = 어깨-골반 회전차. 세계좌표 요(yaw)와 크게 어긋나면 깊이 추정이 못 미덥다는 뜻.
+function sep2DAt(f, W, H) {
+  if (!f || !f.lm || !f.wlm) return null;
+  const a2 = pxOf(f, IDX.lsh, W, H, 0.4), b2 = pxOf(f, IDX.rsh, W, H, 0.4), c2 = pxOf(f, IDX.lhip, W, H, 0.4), d2 = pxOf(f, IDX.rhip, W, H, 0.4);
+  const a3 = PAny(f, IDX.lsh), b3 = PAny(f, IDX.rsh), c3 = PAny(f, IDX.lhip), d3 = PAny(f, IDX.rhip);
+  if (!a2 || !b2 || !c2 || !d2 || !a3 || !b3 || !c3 || !d3) return null;
+  const sm2x = (a2.x + b2.x) / 2, sm2y = (a2.y + b2.y) / 2, hm2x = (c2.x + d2.x) / 2, hm2y = (c2.y + d2.y) / 2;
+  const torso2 = Math.hypot(sm2x - hm2x, sm2y - hm2y);
+  const torso3 = dist(mid(a3, b3), mid(c3, d3));
+  if (!(torso2 > 1) || !(torso3 > 0.05)) return null;
+  const pxPerM = torso2 / torso3;
+  const sh2 = Math.hypot(b2.x - a2.x, b2.y - a2.y), sh3 = dist(a3, b3);
+  const hp2 = Math.hypot(d2.x - c2.x, d2.y - c2.y), hp3 = dist(c3, d3);
+  if (!(sh3 > 0.05) || !(hp3 > 0.05)) return null;
+  const cS = Math.max(0, Math.min(1, sh2 / (sh3 * pxPerM)));
+  const cH = Math.max(0, Math.min(1, hp2 / (hp3 * pxPerM)));
+  return { sep: Math.abs(Math.acos(cS) - Math.acos(cH)) * 180 / Math.PI, cS: cS, cH: cH };
+}
+
+// opts.W / opts.H: 2D 랜드마크 픽셀 종횡비 보정(카메라 각도 신뢰도 대조에만 쓴다). 없으면 3D 값만으로 측정한다.
 // 합성/사용자 시계열 공통 측정. phaseIdx = [ready, start, load, drop, impact, follow, finish]
 // stroke(선택): 오버헤드 종목(서브·스매시) 판별에만 쓴다 — 공중 동작에서 체중 이동은 측정 참고.
-export function measure(frames, phaseIdx, hand, stroke) {
+export function measure(frames, phaseIdx, hand, stroke, opts) {
   const S = SIDES[hand] || SIDES.R;
   const ready = phaseIdx[0], load = phaseIdx[2], imp = phaseIdx[4];
+  const WW = (opts && opts.W > 0) ? opts.W : 0, HH = (opts && opts.H > 0) ? opts.H : 0;
+  const has2D = WW > 0 && HH > 0;
   const out = {};
-  out.elbowImpact = avgAround(frames, imp, f => elbowAt(f, S));
-  out.kneeImpact = avgAround(frames, imp, kneeFlexAt);
+  // 2026-12-23: 타점(임팩트) 지표는 임팩트 ±1프레임의 '중앙값'을 쓴다.
+  //  좌표는 이미 사비츠키-골레이(창 5)로 매끄럽게 만든 뒤다. 단일 프레임은 타구 순간의 자세 추적이 한 프레임
+  //  튀면(조코비치 실영상: 타점 어깨 거상 115: 118° → 116: 137° → 117: 98°) 값이 그대로 오염되고,
+  //  ±1 평균은 서브처럼 타점 전후로 팔이 빠르게 오르내리는 동작에서 전후 프레임이 섞여 과소평가된다
+  //  (타점 손목 높이 1.53 ↔ 1.53·1.33·0.97 평균 1.28). 중앙값은 한 프레임 튐을 버리면서 타점 순간을 지킨다.
+  const atImpact = fn => medianAround(frames, imp, fn);
+  out.elbowImpact = atImpact(f => elbowAt(f, S));
+  out.kneeImpact = atImpact(kneeFlexAt);
   out.kneeTrophy = avgAround(frames, load, kneeFlexAt);
-  out.trunkTilt = avgAround(frames, imp, trunkTiltAt);
+  out.trunkTilt = atImpact(trunkTiltAt);
   out.trunkTrophy = avgAround(frames, load, trunkTiltAt);
   // 3.4: 스매시 전용 라벨용 별칭 — 같은 '턴(로딩)' 프레임 측정값(스매시에는 트로피 자세가 없다)
   out.smKneeLoad = out.kneeTrophy;
   out.smTrunkLoad = out.trunkTrophy;
-  out.shoulderElev = avgAround(frames, imp, f => shoulderElevAt(f, S));
-  out.wristHeight = avgAround(frames, imp, f => wristHeightAt(f, S));
+  out.shoulderElev = atImpact(f => shoulderElevAt(f, S));
+  out.wristHeight = atImpact(f => wristHeightAt(f, S));
   out.sepLoad = avgAround(frames, load, sepAt);
+
+  // ── 카메라 각도 신뢰도: 2D(화면) 대조가 크게 어긋나면 '측정 참고' ──────────────────
+  if (has2D) {
+    // 무릎 굴곡: 3D는 크다고 하는데 화면 2D 각도는 그만큼 굽어 보이지 않으면 굴곡이 화면과 나란하지 않아
+    // 깊이 추정으로 만든 값이다(정면 카메라에서 과소평가). 판정 근거로 쓰지 않는다.
+    const kneeOut = (k3, k2) => isFiniteNum(k3) && isFiniteNum(k2) && (k3 - k2) > 12 && k2 < 0.6 * k3;
+    const k2Load = avgAround(frames, load, f => kneeFlex2DAt(f, WW, HH));
+    if (kneeOut(out.kneeTrophy, k2Load)) (out.conf || (out.conf = {})).kneeTrophy = "low";
+    const k2Imp = avgAround(frames, imp, f => kneeFlex2DAt(f, WW, HH));
+    if (kneeOut(out.kneeImpact, k2Imp)) (out.conf || (out.conf = {})).kneeImpact = "low";
+    // 어깨-골반 회전차: 세계좌표 요(yaw) 분리와 화면 투영 단서(선이 줄어든 비율)로 본 분리가 크게 다르면
+    // 깊이 추정이 회전을 못 푼 것이다. 두 선 모두 화면과의 각이 충분히 커(cos ≥ 0.35) 투영 단서를 믿을 수 있을 때만 대조한다.
+    let sd = 0, sc = 0;
+    for (let d = -1; d <= 1; d++) {
+      const e = sep2DAt(frames[load + d], WW, HH);
+      if (e && e.cS >= 0.35 && e.cH >= 0.35) { sd += e.sep; sc++; }
+    }
+    if (sc > 0 && isFiniteNum(out.sepLoad) && Math.abs(sd / sc - out.sepLoad) > 15) (out.conf || (out.conf = {})).sepLoad = "low";
+  }
 
   // 어깨 회전: ready 구간 어깨선 방향 대비 load 구간 어깨선 방향의 회전각
   function yawWindow(center) {
@@ -234,8 +328,10 @@ export function measure(frames, phaseIdx, hand, stroke) {
       const torso2D = Math.abs(((lf[23].y + lf[24].y) / 2) - ((lf[11].y + lf[12].y) / 2));
       if (torso2D > 1e-4 && (ankY(lf) - ankY(imf)) > 0.35 * torso2D) low = true;   // 점프: 몸 전체가 떠오름
     }
-    // 오버헤드 종목(서브·스매시)은 타점이 공중일 수 있어 2D로 공중 여부를 확인할 수 없으면 신뢰하지 않는다
-    if (overhead && !did2D) low = true;
+    // 오버헤드 종목(서브·스매시): 타점에서 발이 지면을 밀고 나가거나 이미 공중이라
+    // 골반 중심 world 좌표로 계산한 '로딩→타점 체중 이동'이 의미를 잃는다(실측 표준 서브·스톡 서브 모두 참고 처리됨).
+    // 2D로 공중 여부를 확인할 수 있든 없든, 서브·스매시의 weightShift 는 측정 참고로만 둔다.
+    if (overhead) low = true;
     if (Math.abs(ws) > 0.6) low = true;
     out.weightShift = ws;
     if (low) (out.conf || (out.conf = {})).weightShift = "low";

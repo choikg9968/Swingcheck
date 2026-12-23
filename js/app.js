@@ -351,7 +351,7 @@ function recomputeAll(opts) {
   state.candidate = a.candidateIndex || 0;
   state.detection = a.detection || null;
   const idx = phaseIdxOf(a.phases);
-  const values = measure(state.frames, idx, state.hand, state.stroke);
+  const values = measure(state.frames, idx, state.hand, state.stroke, { W: state.W, H: state.H });
   const report = evaluate(state.stroke, values);
   state.values = values; state.report = report;
   state.impactOverride = (o.impOverride === undefined || o.impOverride === null) ? null : a.imp;
@@ -399,7 +399,7 @@ function resetImpactAuto() {
 function scoreCandidate(k) {
   const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke, null, { candidate: k });
   if (!a || a.error || a.blocked || !a.phases) return null;
-  const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand, state.stroke));
+  const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand, state.stroke, { W: state.W, H: state.H }));
   return { score: rep.score, grade: rep.grade, t: a.tImpact, imp: a.imp,
     win: { t0: a.phases[0].t, tImpact: a.tImpact, t1: a.phases[6].t, imp: a.imp, impAuto: a.impAuto } };
 }

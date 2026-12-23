@@ -347,9 +347,31 @@ export function analyzePhases(frames, W, H, hand, stroke, impOverride, opts) {
     };
   }
   const candRes = findSwingCandidates(frames, hand, W, H, stroke);
-  const list = candRes.list;
+  let list = candRes.list;
   if (!list.length) {
     return { error: "임팩트(손목 최고 속도)를 찾지 못했습니다. 손목이 화면 안에 있는지 확인하세요.", detection: detection };
+  }
+  // 2026-12-23: 구조적으로 스윙이라 볼 수 없는 후보(영상 첫머리의 준비 동작·공 바운스·스플릿 스텝 등)를 거른다.
+  //  후보마다 그 구간만 놓고 국면을 배치해 보고, 임팩트까지 '준비(ready)→임팩트'와 '로딩(load)→임팩트'가
+  //  최소한의 길이를 갖춘 후보만 남긴다(예: 5초 서브 영상 첫 0.2초의 손목 움직임이 두 번째 스윙으로 잡던 문제).
+  //  모두 걸러지면 원래 목록을 그대로 둔다(최고점 후보는 항상 분석한다).
+  {
+    const base = STROKE_BASE[stroke] || stroke;
+    const needReady = base === "volley" ? 0.2 : 0.35;
+    const plaus = [];
+    for (let k = 0; k < list.length; k++) {
+      const sel = list[k];
+      const sg = { lo: k > 0 ? Math.floor((list[k - 1].idx + sel.idx) / 2) : 0,
+        hi: k + 1 < list.length ? Math.floor((sel.idx + list[k + 1].idx) / 2) : n - 1 };
+      let okSwing = true;
+      try {
+        const ltk = loadTimeBefore(frames, hand, W, H, sel.idx);
+        const phk = detectPhases(frames, W, H, hand, sel.idx, ltk, stroke, sg);
+        okSwing = (phk[4].t - phk[0].t) >= needReady - 1e-9 && (phk[4].t - phk[2].t) >= 0.2 - 1e-9;
+      } catch (e) { okSwing = true; }
+      if (okSwing) plaus.push(sel);
+    }
+    if (plaus.length) list = plaus;
   }
   // 분석할 후보: 지정이 없으면 점수 최고(동점이면 이른 쪽)
   let ci = 0;

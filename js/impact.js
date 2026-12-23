@@ -174,8 +174,21 @@ export function refineServeImpact(feat, impIdx, seg, opts) {
   }
   if (win.length < 3) return impIdx;
   // 1) 정점: 치는 손목 y 최소(화면 위쪽 = 가장 높은 지점). 3점 중앙값으로 단일 프레임 튐을 누른다.
+  //    2026-12-23 (2차 수정): 창 전체(y 최소)가 아니라 **점수 피크(impIdx)에서 이어진 상승 구간 안에서만** 찾는다.
+  //    창 전체를 보면, 타구 뒤 팔로우스루에서 자세 추적이 라켓 잔상·팔을 손목으로 잘못 잡은
+  //    '가짜 고점'으로 0.2초 넘게 건너뛴다(실영상: 진짜 타점 3.83초 → 4.07초로 밀려 임팩트 지표가 전부 어긋남).
+  //    손목이 위로 올라가는 흐름이 끊기는 순간(중간에 아래로 꺾이는 프레임)에서 멈춘다.
+  const tol = 0.03 * Math.max(1, r0.tl || 1);
+  let wPos = -1;
+  for (let k = 0; k < win.length; k++) if (win[k] === impIdx) { wPos = k; break; }
+  let loW = wPos, hiW = wPos;
+  if (wPos >= 0) {
+    while (hiW + 1 < win.length && rows[win[hiW + 1]].wy <= rows[win[hiW]].wy + tol) hiW++;
+    while (loW - 1 >= 0 && rows[win[loW - 1]].wy <= rows[win[loW]].wy + tol) loW--;
+  }
   let apexI = -1, apexY = Infinity;
-  for (const i of win) {
+  for (let k = (wPos >= 0 ? loW : 0); k <= (wPos >= 0 ? hiW : win.length - 1); k++) {
+    const i = win[k];
     const vals = [rows[i].wy];
     const a = rows[i - 1], b = rows[i + 1];
     if (a && a.wv >= 0.25) vals.push(a.wy);
