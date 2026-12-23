@@ -1830,6 +1830,9 @@ function renderShopsPanel() {
   const items = activeItems();
   state.lastItems = items;
   const total = DATA.courts.filter(isShop).length;
+  // 2026-12-23: 확인 DB가 한 곳도 없는 다른 지역(광주·서울 등)에서는 확인 샵 필터 줄을 숨겨 지도·결과만 깔끔하게.
+  const toolsEl = $("#ctPanel-shops .ct-tools");
+  if (toolsEl) toolsEl.hidden = !items.length && !!(state.regionJump || state.geoKind === "gps");
   const title = $("#ctMapTitle");
   if (title) title.textContent = "용품·스트링 샵 지도";
   const legend = $("#ctMapLegend");
@@ -2197,6 +2200,8 @@ function renderCoachPanel() {
   renderCoach();
   const items = lessonItems().filter(lessonMatches).filter(verifiedInRegion);
   state.lastItems = items;
+  const toolsEl = $("#ctPanel-coach .ct-tools");
+  if (toolsEl) toolsEl.hidden = !items.length && !!(state.regionJump || state.geoKind === "gps");
   const title = $("#ctMapTitle");
   if (title) title.textContent = "레슨·아카데미 지도";
   const legend = $("#ctMapLegend");
