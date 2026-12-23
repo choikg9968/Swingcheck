@@ -82,8 +82,10 @@ const SAY = {
 
 export function sayFor(row) {
   if (!row) return "";
+  if (row.status === "ref") return "촬영 각도·점프 동작·가려짐으로 값이 불안정해 점수에서 빼고 참고로만 표시했습니다.";
+  if (row.status === "na") return "이 프레임에서 측정하지 못했습니다.";
   if (!row.flag && row.status !== "low" && row.status !== "high") {
-    return row.unit === "°" ? "기준 범위 안의 값입니다." : "기준 범위 안의 값입니다.";
+    return "기준 범위 안의 값입니다.";
   }
   const dir = row.status === "high" ? "high" : "low";
   const t = SAY[row.k];
@@ -93,6 +95,7 @@ export function sayFor(row) {
 // 몸통길이 단위 지표의 부호 해석. 값은 그대로 두고 뜻만 붙인다.
 export function signNote(row) {
   if (!row || row.k !== "weightShift" || typeof row.value !== "number" || !isFinite(row.value)) return "";
+  if (row.status === "ref" || row.status === "na") return "";
   if (row.value < -0.005) return "뒤쪽으로 이동(반대 방향)";
   if (row.value > 0.005) return "앞쪽으로 이동";
   return "거의 이동 없음";

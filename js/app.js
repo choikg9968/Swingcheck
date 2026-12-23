@@ -324,7 +324,7 @@ function recomputeAll(opts) {
   state.candidate = a.candidateIndex || 0;
   state.detection = a.detection || null;
   const idx = phaseIdxOf(a.phases);
-  const values = measure(state.frames, idx, state.hand);
+  const values = measure(state.frames, idx, state.hand, state.stroke);
   const report = evaluate(state.stroke, values);
   state.values = values; state.report = report;
   state.impactOverride = (o.impOverride === undefined || o.impOverride === null) ? null : a.imp;
@@ -372,7 +372,7 @@ function resetImpactAuto() {
 function scoreCandidate(k) {
   const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke, null, { candidate: k });
   if (!a || a.error || a.blocked || !a.phases) return null;
-  const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand));
+  const rep = evaluate(state.stroke, measure(state.frames, phaseIdxOf(a.phases), state.hand, state.stroke));
   return { score: rep.score, grade: rep.grade, t: a.tImpact, imp: a.imp,
     win: { t0: a.phases[0].t, tImpact: a.tImpact, t1: a.phases[6].t, imp: a.imp, impAuto: a.impAuto } };
 }
@@ -409,7 +409,10 @@ function renderAll(keepP, renderOpts) {
   $("stdBadge").classList.toggle("synth", motionSourceOf(state.stroke) !== "measured");
   $("scoreNum").textContent = r.score;
   $("scoreGrade").textContent = r.grade;
-  $("scoreSub").textContent = (r.flagged.length ? "기준 이탈 " + r.flagged.length + "개" : "모든 지표 기준 범위 안") +
+  const refN0 = r.rows.filter(x => x.status === "ref").length;
+  const okN0 = r.rows.filter(x => x.status === "ok" || x.status === "edge").length;
+  $("scoreSub").textContent = (r.flagged.length ? "기준 이탈 " + r.flagged.length + "개"
+      : (refN0 ? "기준 범위 안 " + okN0 + "개 · 측정 참고 " + refN0 + "개" : "모든 지표 기준 범위 안")) +
     " · 임팩트 " + a.tImpact.toFixed(2) + "초" +
     (multi ? " · " + (state.candidate + 1) + "번째 스윙" : "");
 
@@ -437,7 +440,7 @@ function renderAll(keepP, renderOpts) {
 
 
   // 원포인트 레슨 (1.5: 서브일 때 토스 코칭 큐 한 줄이 본문에 붙는다 — 판정·점수는 그대로)
-  const les = lessonFor(r.top, state.stroke);
+  const les = lessonFor(r.top, state.stroke, r);
   $("lessonHeadline").textContent = les.headline;
   $("lessonValue").textContent = les.valueLine || "";
   $("lessonValue").hidden = !les.valueLine;
@@ -495,12 +498,13 @@ function renderAll(keepP, renderOpts) {
 
   // 전체 비교 표 — 3.4: 지표 | 나 | 표준 | 차이(Δ) | 판정  (표준값 = 기준 범위 중앙값 · Δ = 나 − 표준) · 기본 펼침
   const rows = r.rows;
-  const statusText = st => st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : "측정 불가";
+  const statusText = st => st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : st === "ref" ? "측정 참고" : "측정 불가";
   const cls = st => st === "ok" ? "ok" : st === "edge" ? "edge" : st === "low" || st === "high" ? "bad" : "na";
   const isNum = v => typeof v === "number" && isFinite(v);
   const unitHtml = row => row.unit === "°" ? "°" : "<span class=\"u\">몸통길이</span>";
   const deltaOf = row => {
     if (!isNum(row.value) || !isNum(row.mid)) return { txt: "–", cls: "na" };
+    if (row.status === "ref") return { txt: "–", cls: "na" };
     const d = row.value - row.mid;
     const x = Math.abs(d).toFixed(row.dec);
     const s = (d > 0 ? "+" : (d < 0 ? "−" : "±")) + x;
@@ -519,7 +523,9 @@ function renderAll(keepP, renderOpts) {
         "<td><span class=\"tag " + cls(row.status) + "\">" + statusText(row.status) + "</span></td></tr>" +
         "<tr class=\"src-row\"><td colspan=\"5\">근거: " + escapeHtml(row.src) + "</td></tr>";
     }).join("") + "</tbody>";
-  $("detailCount").textContent = r.flagged.length ? "(" + r.flagged.length + "개 범위 밖 · " + rows.length + "개 지표)" : "(모두 범위 안 · " + rows.length + "개 지표)";
+  const refN = rows.filter(x => x.status === "ref").length;
+  $("detailCount").textContent = "(" + (r.flagged.length ? r.flagged.length + "개 범위 밖" : "모두 범위 안") +
+    (refN ? " · 측정 참고 " + refN + "개" : "") + " · " + rows.length + "개 지표)";
   $("detailBox").open = true;   // 3.4: 항상 기본 펼침(이탈 3개 이상이어도 접지 않는다)
 
   // 저장 버튼 문구
@@ -665,8 +671,8 @@ function phaseRowsData(report) {
 function phaseRowHtml(r, bad) {
   const st = r.status;
   const cls = st === "ok" ? "ok" : st === "edge" ? "edge" : (st === "low" || st === "high") ? "bad" : "na";
-  const txt = st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : "측정 불가";
-  const vl = valueLine({ k: r.k, value: r.value, unit: r.unit, dec: r.dec, lo: r.lo, hi: r.hi });
+  const txt = st === "ok" ? "기준 안" : st === "edge" ? "경계" : st === "low" ? "낮음" : st === "high" ? "높음" : st === "ref" ? "측정 참고" : "측정 불가";
+  const vl = valueLine({ k: r.k, value: r.value, unit: r.unit, dec: r.dec, lo: r.lo, hi: r.hi, status: r.status });
   return "<div class=\"phase-row" + (bad ? " bad" : "") + "\">" +
     "<div class=\"phase-row-top\"><b>" + escapeHtml(r.label) + "</b><span class=\"tag " + cls + "\">" + txt + "</span></div>" +
     "<div class=\"phase-vals\">" + escapeHtml(vl) + "</div>" +
@@ -681,7 +687,7 @@ function renderPhaseCard(k, force) {
   const by = rowsByPhase(state.report.rows);
   const list = by[ph] || [];
   const flags = flagCount(list);
-  const sig = [ph, state.stroke, state.candidate, list.map(r => r.k + ":" + (r.flag ? 1 : 0) + ":" + Math.round((r.status === "na" ? -99 : r.value) * 100)).join(",")].join("|");
+  const sig = [ph, state.stroke, state.candidate, list.map(r => r.k + ":" + (r.flag ? 1 : 0) + ":" + Math.round((r.status === "na" || r.status === "ref" ? -99 : r.value) * 100)).join(",")].join("|");
   if (!force && sig === shownPhaseSig) return;
   shownPhaseSig = sig;
   $("phaseNow").textContent = (ph + 1) + "/7 · " + phaseLabel(ph, state.stroke);
@@ -907,6 +913,8 @@ window.__swingTest = {
   },
   pickBarRect: () => { const c = $("pickCard"); if (!c) return null; const r = c.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height), w: Math.round(r.width) }; },
   values: () => state.values,
+  report: () => state.report,
+  framesData: () => state.frames,
   specs: (stroke) => (STANDARD[stroke] || {}).specs,
   smoothFrames: (frames) => smoothFrames(frames),
   preciseEstimate: (dur) => preciseEstimate(dur),

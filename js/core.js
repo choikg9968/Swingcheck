@@ -3,7 +3,7 @@
 // - judge():   유일한 판정 함수 (표·요약·원포인트 레슨·드릴이 모두 이 결과만 사용)
 // - evaluate(): 종목 스펙 + 측정값 → rows / top(가장 큰 이탈 1개) / score / grade
 import { IDX, SIDES, pt, sub, add, mul, dot, len, norm, dist, mid, angleDeg, yawDeg, wrap180, yawDiff, isFiniteNum } from "./geom.js";
-import { STANDARD, METRIC_INFO, STD_BADGE, bandOf } from "./standard.js";
+import { STANDARD, METRIC_INFO, STD_BADGE, bandOf, STROKE_BASE } from "./standard.js";
 
 function P(f, i) {
   if (!f || !f.wlm) return null;
@@ -89,19 +89,32 @@ function sepAt(f) {
   if (!isFinite(sy) || !isFinite(hy)) return NaN;
   return wrapAcute(sy - hy);
 }
-function forwardVecAt(f, S) {
-  // 발끝 - 뒤꿈치 방향 = 선수가 향한 앞쪽 (수평)
+// 수평 단위벡터(x,z). 길이가 0이면 null.
+function unit2(x, z) {
+  const l = Math.hypot(x, z);
+  return l > 1e-6 ? { x: x / l, z: z / l } : null;
+}
+// 발끝 - 뒤꿈치 방향(두 발 평균) = 선수가 향한 앞쪽 후보(수평).
+// 주의: MediaPipe world의 z(깊이)는 단안 추정이라 옆·뒷 카메라에서 부호가 뒤집히기 쉽다.
+// 그래서 이 값 하나만 믿지 않고 이랪트 직전 손목의 수평 이동(스윙 방향)과 대조한다(measure 참고).
+function toeHeelDir(f, S) {
   let vx = 0, vz = 0, c = 0;
   for (const pair of [[S.heel, S.foot], [S.otherHeel, S.otherFoot]]) {
     const h = PAny(f, pair[0]), t = PAny(f, pair[1]);
     if (!h || !t) continue;
-    const dx = t.x - h.x, dz = t.z - h.z, l = Math.hypot(dx, dz);
-    if (l < 1e-6) continue;
-    vx += dx / l; vz += dz / l; c++;
+    const u = unit2(t.x - h.x, t.z - h.z);
+    if (u) { vx += u.x; vz += u.z; c++; }
   }
-  if (!c) return null;
-  const l = Math.hypot(vx, vz); if (l < 1e-6) return null;
-  return { x: vx / l, z: vz / l };
+  return c ? unit2(vx, vz) : null;
+}
+// 어깨선(l→r)에 수직인 수평 방향 = 몸통이 향한 앞쪽. 부호는 코가 어깨선 중심보다 앞쪽에 있는지로 정한다.
+function facingDir(f) {
+  const a = PAny(f, IDX.lsh), b = PAny(f, IDX.rsh), n = PAny(f, IDX.nose);
+  if (!a || !b || !n) return null;
+  const u = unit2(b.z - a.z, -(b.x - a.x));
+  if (!u) return null;
+  const sx = (a.x + b.x) / 2, sz = (a.z + b.z) / 2;
+  return ((n.x - sx) * u.x + (n.z - sz) * u.z) >= 0 ? u : { x: -u.x, z: -u.z };
 }
 
 function avgAround(frames, center, fn) {
@@ -116,7 +129,8 @@ function avgAround(frames, center, fn) {
 }
 
 // 합성/사용자 시계열 공통 측정. phaseIdx = [ready, start, load, drop, impact, follow, finish]
-export function measure(frames, phaseIdx, hand) {
+// stroke(선택): 오버헤드 종목(서브·스매시) 판별에만 쓴다 — 공중 동작에서 체중 이동은 측정 참고.
+export function measure(frames, phaseIdx, hand, stroke) {
   const S = SIDES[hand] || SIDES.R;
   const ready = phaseIdx[0], load = phaseIdx[2], imp = phaseIdx[4];
   const out = {};
@@ -148,19 +162,83 @@ export function measure(frames, phaseIdx, hand) {
   const yReady = yawWindow(ready), yLoad = yawWindow(load);
   out.shoulderTurn = (isFinite(yReady) && isFinite(yLoad)) ? yawDiff(yReady, yLoad) : NaN;
 
-  // 체중 이동: MediaPipe world 좌표는 골반 중심이 원점이라 골반은 항상 0이다.
-  // 따라서 발(양 발목 중점)이 골반 기준으로 얼마나 뒤로 밀렸는지를 재서, 그 반대(=골반이 앞으로 이동한 양)를
-  // '발끝이 향한 앞쪽'에 투영한다. 단위: 몸통길이.
+  // ── 체중 이동(로딩→타점) ────────────────────────────────────────────────
+  // MediaPipe world 좌표는 골반 중심이 원점이라 골반은 항상 0이다. 따라서 양 발목 중점이 골반 기준으로
+  // 움직인 반대(=골반이 지면 기준으로 이동한 양)를 '선수가 향한 앞쪽'에 투영한다. 단위: 몸통길이.
+  //
+  // 2026-12-23 수정 — 점프 서브·옆/뒷 카메라에서 값이 뒤집히고(−0.55 등) 40점 바닥을 만들던 문제:
+  //  1) 앞쪽(forward)을 타점 프레임(공중일 수 있음)의 발끝-뒤꿈치가 아니라 **지면에 발이 있는 로딩(load) 프레임**에서 구한다.
+  //     (a) 두 발의 발끝-뒤꿈치(toeHeelDir) ±1프레임 창 + (b) 임팩트 직전 2프레임 손목의 수평 이동(스윙 방향)을 대조:
+  //     둘이 같으면(코사인 ≥ 0.3) 평균, 반대면(코사인 < −0.3 = 발끝-뒤꿈치가 단안 z로 뒤집힘) 스윙 방향을 쓴다.
+  //  2) 아래 경우는 측정 자체가 무의미하므로 out.conf.weightShift = "low"로 표시한다 → evaluate()가
+  //     '측정 참고(ref)'로 처리해 점수·이탈 목록에서 뺀다(거짓 −20점 금지):
+  //     · 발목 가시성 < 0.5 (발이 안 보임)
+  //     · 한 발이 크게 들림 (|좌우 발목 높이차| > 0.12 m): 러닝 스트라이드 등
+  //     · 공중 동작: 2D 랜드마크에서 발목 중점이 로딩 대비 타점에서 몸통길이(2D)의 0.35배 넘게 떠오름 (점프 서브/스매시)
+  //     · 오버헤드 종목(서브·스매시)인데 2D 랜드마크가 없어 공중 여부를 확인할 수 없음
+  //     · |값| > 0.6 몸통길이 (단안 z 뒤집힘)
   function ankMid(f) {
     const a = PAny(f, IDX.lan), b = PAny(f, IDX.ran);
     return a && b ? mid(a, b) : null;
   }
-  const ankL = ankMid(frames[load] || {}), ankI = ankMid(frames[imp] || {});
-  const fwd = forwardVecAt(frames[imp] || {}, S);
-  const tl = torsoLen(frames[imp] || {});
+  function dirWindow(fn, center) {
+    let vx = 0, vz = 0, c = 0;
+    for (let d = -1; d <= 1; d++) {
+      const f = frames[center + d]; if (!f || !f.wlm) continue;
+      const u = fn(f); if (!u) continue;
+      vx += u.x; vz += u.z; c++;
+    }
+    return c ? unit2(vx, vz) : null;
+  }
+  const loadF = frames[load] || null, impF = frames[imp] || null;
+  const ankL = ankMid(loadF || {}), ankI = ankMid(impF || {});
+  // 앞쪽(forward) 후보: (1) 지면에 발이 있는 로딩 프레임의 발끝-뒤꿈치(두 발 평균, ±1프레임 창)
+  //   (2) 임팩트 직전 2프레임의 손목 수평 이동(스윙 방향). 둘을 대조해 뒤집힘을 보정한다.
+  //   ※ 어깨선 정면(facingDir)은 로딩에서 몸통이 이미 돌아가 있어(포핸드·합성 모델) 기준으로 부적합 → 발·스윙이 없을 때만 씀.
+  const toeL = dirWindow(f => toeHeelDir(f, S), load);
+  const faceL = dirWindow(facingDir, load);
+  let swingDir = null;
+  {
+    const w0 = imp >= 2 ? frames[imp - 2] : null;
+    if (w0 && impF && w0.wlm && impF.wlm && isFinite(w0.t) && isFinite(impF.t) && impF.t - w0.t > 1e-4) {
+      const dt = impF.t - w0.t, a = PAny(w0, S.wr), b = PAny(impF, S.wr);
+      if (a && b) {
+        const vx = (b.x - a.x) / dt, vz = (b.z - a.z) / dt;
+        if (Math.hypot(vx, vz) > 0.5) swingDir = unit2(vx, vz);
+      }
+    }
+  }
+  let fwd = toeL || swingDir || faceL;
+  if (toeL && swingDir) {
+    const cosTS = toeL.x * swingDir.x + toeL.z * swingDir.z;
+    if (cosTS < -0.3) fwd = swingDir;                                       // 발끝-뒤꿈치가 단안 z로 뒤집힘 → 스윙 방향
+    else if (cosTS >= 0.3) fwd = unit2(toeL.x + swingDir.x, toeL.z + swingDir.z);   // 합의 → 평균
+    else fwd = toeL;                                                        // 직각 → 발 방향 유지
+  }
+  const tl = torsoLen(loadF || {}) || torsoLen(impF || {});
+  const baseStroke = STROKE_BASE[stroke] || stroke;
+  const overhead = (baseStroke === "serve" || baseStroke === "smash");
   if (ankL && ankI && fwd && tl > 0) {
     const dx = -(ankI.x - ankL.x), dz = -(ankI.z - ankL.z);
-    out.weightShift = (dx * fwd.x + dz * fwd.z) / tl;
+    const ws = (dx * fwd.x + dz * fwd.z) / tl;
+    let low = false;
+    const visOf = (f, i) => { const q = f && f.wlm && f.wlm[i]; return q ? (q.visibility === undefined ? 1 : q.visibility) : 0; };
+    if (Math.min(visOf(loadF, IDX.lan), visOf(loadF, IDX.ran), visOf(impF, IDX.lan), visOf(impF, IDX.ran)) < 0.5) low = true;
+    const spanAt = f => { const a = PAny(f || {}, IDX.lan), b = PAny(f || {}, IDX.ran); return a && b ? Math.abs(a.y - b.y) : 0; };
+    if (spanAt(loadF) > 0.12 || spanAt(impF) > 0.12) low = true;            // 한 발이 공중/크게 들림
+    let did2D = false;
+    const lf = loadF && loadF.lm, imf = impF && impF.lm;
+    if (lf && imf && lf[27] && lf[28] && imf[27] && imf[28] && lf[11] && lf[12] && lf[23] && lf[24]) {
+      did2D = true;
+      const ankY = l => (l[27].y + l[28].y) / 2;
+      const torso2D = Math.abs(((lf[23].y + lf[24].y) / 2) - ((lf[11].y + lf[12].y) / 2));
+      if (torso2D > 1e-4 && (ankY(lf) - ankY(imf)) > 0.35 * torso2D) low = true;   // 점프: 몸 전체가 떠오름
+    }
+    // 오버헤드 종목(서브·스매시)은 타점이 공중일 수 있어 2D로 공중 여부를 확인할 수 없으면 신뢰하지 않는다
+    if (overhead && !did2D) low = true;
+    if (Math.abs(ws) > 0.6) low = true;
+    out.weightShift = ws;
+    if (low) (out.conf || (out.conf = {})).weightShift = "low";
   } else out.weightShift = NaN;
 
   return out;
@@ -185,26 +263,54 @@ export function judge(value, spec) {
   return { status: status, flag: flag, severity: sev, over: over, dir: dir, half: half };
 }
 
+// 점수 곡선 상수 (2026-12-23 재보정)
+//  d = |값 − 밴드 중앙| / (밴드 폭/2)   (0 = 정중앙, 1 = 밴드 경계)
+//  q(d) = 1 / (1 + (d/Q_D1)^4),  Q_D1 = 3^(1/4)  →  q(0)=1, q(1)=0.75, q(2)=0.16, q(3)=0.04  (매끄러운 S자)
+//  점수 = 100 × (0.5 × 평균 q + 0.5 × 최악 q)  — 밴드 안이라도 가장자리면 조금 깎이고,
+//  치명적으로 벗어난 지표 하나가 점수를 크게 끌어내린다. 계단식 캡·40점 바닥 없음(자연 하한 20점).
+export const SCORE_CURVE = { d1: Math.pow(3, 0.25), p: 4, wWorst: 0.5, floor: 20 };
+export function qualityOfValue(value, bandMid, bandHalf) {
+  if (!isFiniteNum(value) || !isFiniteNum(bandMid) || !(bandHalf > 0)) return null;
+  const t = Math.abs(value - bandMid) / bandHalf / SCORE_CURVE.d1;
+  return 1 / (1 + t * t * t * t);
+}
+
 export function evaluate(stroke, values) {
   const st = STANDARD[stroke] || STANDARD.forehand;
+  const v = values || {};
+  // 2026-12-23: 일부 지표는 측정이 불안정할 수 있다(예: 점프 서브의 체중 이동). measure()가
+  //  v.conf[k] = "low"로 표시하면 판정은 참고('ref')로만 남기고 점수·이탈 목록에서 제외한다.
+  const confMap = (v && typeof v.conf === "object" && v.conf) ? v.conf : null;
   const rows = st.specs.map(sp => {
     const info = METRIC_INFO[sp.k] || { label: sp.k, unit: "", dec: 1 };
     const band = bandOf(sp);
-    const j = judge(values[sp.k], band);
+    const j = judge(v[sp.k], band);
+    const lowConf = !!(confMap && confMap[sp.k] === "low" && isFiniteNum(v[sp.k]));
+    const mid = (band.lo + band.hi) / 2;
+    const status = lowConf ? "ref" : j.status;
+    const flag = lowConf ? false : j.flag;
+    const q = (status === "na" || status === "ref") ? null : qualityOfValue(v[sp.k], mid, j.half);
     return {
       k: sp.k, label: info.label, short: info.short || info.label, unit: info.unit, dec: info.dec,
-      value: values[sp.k], lo: band.lo, hi: band.hi, mid: (band.lo + band.hi) / 2, src: sp.src,
+      value: v[sp.k], lo: band.lo, hi: band.hi, mid: mid, src: sp.src,
       bandFrom: band.from, mean: band.mean, sd: band.sd,
-      status: j.status, flag: j.flag, severity: j.severity, over: j.over, dir: j.dir, half: j.half
+      status: status, flag: flag, severity: j.severity, over: j.over, dir: j.dir, half: j.half,
+      conf: lowConf ? "low" : null, q: q
     };
   });
   const flagged = rows.filter(r => r.flag).slice().sort((a, b) => b.severity - a.severity);
   const top = flagged.length ? flagged[0] : null;
-  let penalty = 0;
-  for (const r of flagged) penalty += Math.min(20, r.severity * 45);
-  const score = Math.max(40, Math.round(100 - penalty));
-  const grade = score >= 90 ? "아주 좋아요" : score >= 75 ? "좋아요" : score >= 60 ? "보완 필요" : "기준과 차이 큼";
-  return { rows: rows, top: top, flagged: flagged, score: score, grade: grade, badge: STD_BADGE, strokeLabel: st.label };
+  const qs = rows.map(r => r.q).filter(q => q !== null && isFiniteNum(q));
+  let score = 0, qMean = null, qWorst = null;
+  if (qs.length) {
+    qMean = qs.reduce((a, b) => a + b, 0) / qs.length;
+    qWorst = Math.min.apply(null, qs);
+    const raw = 100 * ((1 - SCORE_CURVE.wWorst) * qMean + SCORE_CURVE.wWorst * qWorst);
+    score = Math.max(SCORE_CURVE.floor, Math.round(raw));
+  }
+  const grade = !qs.length ? "측정 불가" : score >= 90 ? "아주 좋아요" : score >= 75 ? "좋아요" : score >= 60 ? "보완 필요" : "기준과 차이 큼";
+  return { rows: rows, top: top, flagged: flagged, score: score, grade: grade, badge: STD_BADGE, strokeLabel: st.label,
+    quality: qs.length ? { mean: qMean, worst: qWorst, n: qs.length } : null };
 }
 
 export function fmtVal(v, dec) {
@@ -403,17 +509,27 @@ export const ELITE_NOTE = {
 // 1.5: 서브 2단계(토스) 코칭 큐 한 줄 — 레슨 본문(why 문단)에만 덧붙인다. 판정·점수·밴드와 무관.
 export const SERVE_TOSS_CUE = "서브 2단계(토스)에서는 양팔을 함께 떨어뜨리기 — 어깨 힘을 뺀 채 두 팔이 같이 내려가야 토스와 백스윙이 한 리듬으로 이어집니다.";
 
-export function lessonFor(row, stroke) {
+export function lessonFor(row, stroke, report) {
   const addCue = (why) => {
     if (stroke === "serve") why.push(SERVE_TOSS_CUE);
     return why;
   };
   if (!row) {
+    const rows = (report && report.rows) || [];
+    const okN = rows.filter(r => r.status === "ok" || r.status === "edge").length;
+    const refN = rows.filter(r => r.status === "ref").length;
+    const lead = okN
+      ? "기준 범위에서 크게 벗어난 지표가 없습니다"
+      : "기준 범위 안으로 들어온 지표가 없습니다";
+    const why = [];
+    if (okN) why.push(okN + "개 지표가 교재 기준 범위 안에 있습니다. 지금 자세를 반복해 일관성을 높이세요.");
+    if (refN) why.push(refN + "개 지표는 촬영 각도·점프 동작으로 값이 불안정해 측정 참고로 표시했고 점수에는 넣지 않았습니다.");
+    why.push("범위 경계에 가까운 지표는 아래 상세 표에서 확인할 수 있습니다.");
     return {
       title: "원포인트 레슨",
-      headline: "기준 범위에서 크게 벗어난 지표가 없습니다",
+      headline: lead,
       valueLine: "",
-      why: addCue(["일곱 지표가 모두 교재 기준 범위 안에 있습니다. 지금 자세를 반복해 일관성을 높이세요.", "범위 경계에 가까운 지표는 아래 상세 표에서 확인할 수 있습니다."]),
+      why: addCue(why),
       drills: [{ name: "일관성 반복 3세트 × 10회", how: "같은 리듬으로 10회 스윙하고 3회를 촬영해 다시 분석해 보세요.", target: "모든 지표 기준 범위 유지", check: "다음 분석 점수가 비슷하거나 높은지 확인." }]
     };
   }

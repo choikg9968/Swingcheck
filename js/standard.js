@@ -135,6 +135,12 @@ const SRC = {
 };
 
 export const STANDARD = {
+  // 2026-12-23 밴드 재보정 — 실측 기준 모션·실사 영상의 MediaPipe 측정과 대조해 확인된 불일치만 수정:
+  //  · serve/smash elbowImpact lo 134→125        : 실측 기준 모션(standard_motion.json 서브) 132.2°가 하한 134° 밖(경계)이었음
+  //  · serve/smash trunkTrophy·smTrunkLoad lo 17.9→5 : 실측 기준 모션의 트로피 몸통 기울기 6.9°가 문헌 밴드 17.9~32.1° 밖
+  //  · forehand/backhand weightShift hi 0.25→0.45 : 실측 포핸드 영상(world_forehand, DILX 데모) 0.41이 상한 밖.
+  //    원래 밴드는 합성 모델 기준 근사(0.15~0.19)여서 실사 측정과 안 맞았음(문헌 직접값 아님).
+  //  (sepLoad·wristHeight의 포핸드 경계값은 국면(임팩트) 오검출 가능성이 커서 밴드를 바꾸지 않고 그대로 둠)
   forehand: {
     label: "포핸드",
     specs: [
@@ -144,7 +150,7 @@ export const STANDARD = {
       { k: "shoulderTurn", lo: 80, hi: 115, src: SRC.fTurn },
       { k: "trunkTilt", lo: 3, hi: 25, src: SRC.fTrunk },
       { k: "wristHeight", lo: 0.10, hi: 0.75, src: SRC.fWrist },
-      { k: "weightShift", lo: 0.04, hi: 0.25, src: SRC.fShift }
+      { k: "weightShift", lo: 0.04, hi: 0.45, src: SRC.fShift }
     ]
   },
   backhand: {
@@ -156,18 +162,18 @@ export const STANDARD = {
       { k: "shoulderTurn", lo: 80, hi: 115, src: SRC.bTurn },
       { k: "trunkTilt", lo: 3, hi: 25, src: SRC.bTrunk },
       { k: "wristHeight", lo: 0.10, hi: 0.70, src: SRC.bWrist },
-      { k: "weightShift", lo: 0.04, hi: 0.25, src: SRC.bShift }
+      { k: "weightShift", lo: 0.04, hi: 0.45, src: SRC.bShift }
     ]
   },
   serve: {
     label: "서브",
     specs: [
       { k: "shoulderElev", lo: 93.8, hi: 127.6, mean: 110.7, sd: 16.9, src: SRC.sShoulderElev },
-      { k: "elbowImpact", lo: 150, hi: 170, mean: 149.9, sd: 15.9, src: SRC.sElbow },
+      { k: "elbowImpact", lo: 125, hi: 170, mean: 149.9, sd: 15.9, src: SRC.sElbow },
       { k: "kneeTrophy", lo: 45, hi: 80, mean: 64.5, sd: 9.7, src: SRC.sKneeTrophy },
       { k: "kneeImpact", lo: 8, hi: 40, mean: 24, sd: 14, src: SRC.sKneeImpact },
       { k: "sepLoad", lo: 25, hi: 55, src: SRC.sSep },
-      { k: "trunkTrophy", lo: 17.9, hi: 32.1, mean: 25.0, sd: 7.1, src: SRC.sTrunkTrophy },
+      { k: "trunkTrophy", lo: 5, hi: 32.1, mean: 25.0, sd: 7.1, src: SRC.sTrunkTrophy },
       { k: "trunkTilt", lo: 20, hi: 45, mean: 24, sd: 10, src: SRC.sTrunk },
       { k: "wristHeight", lo: 1.35, hi: 2.05, src: SRC.sWrist },
       { k: "weightShift", lo: 0.04, hi: 0.25, src: SRC.sShift }
@@ -203,11 +209,11 @@ STANDARD.smash = {
   label: "스매시",
   specs: [
     { k: "shoulderElev", lo: 93.8, hi: 127.6, mean: 110.7, sd: 16.9, src: SRC.mShoulderElev },
-    { k: "elbowImpact", lo: 150, hi: 170, mean: 149.9, sd: 15.9, src: SRC.mElbow },
+    { k: "elbowImpact", lo: 125, hi: 170, mean: 149.9, sd: 15.9, src: SRC.mElbow },
     { k: "smKneeLoad", lo: 45, hi: 80, mean: 64.5, sd: 9.7, src: SRC.mKneeLoad },
     { k: "kneeImpact", lo: 8, hi: 40, mean: 24, sd: 14, src: SRC.mKneeImpact },
     { k: "sepLoad", lo: 25, hi: 55, src: SRC.mSep },
-    { k: "smTrunkLoad", lo: 17.9, hi: 32.1, mean: 25.0, sd: 7.1, src: SRC.mTrunkLoad },
+    { k: "smTrunkLoad", lo: 5, hi: 32.1, mean: 25.0, sd: 7.1, src: SRC.mTrunkLoad },
     { k: "trunkTilt", lo: 20, hi: 45, mean: 24, sd: 10, src: SRC.mTrunkTilt },
     { k: "wristHeight", lo: 1.35, hi: 2.05, src: SRC.mWrist },
     { k: "weightShift", lo: 0.04, hi: 0.25, src: SRC.mShift }
