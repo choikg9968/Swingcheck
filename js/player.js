@@ -10,7 +10,8 @@
 //  · 내 영상: 기본은 깨끗한 원본(옛 주황 목각인형 없음). 보조선을 누르면 얇은 관절 선·점만 얹는다.
 //    3.3: 어두운 배경에서 상체가 환각으로 튀는 프레임은 그 뼈를 그리지 않고 '상체 검출 불안정' 배지를 띄운다.
 //  · 보기 4종: 내 영상 / 표준 / 나란히 / 겹쳐 보기(내 영상 위에 표준 3D를 고른 농도로 겹침)
-import { makeTimeline, timeAtP, pAtTime, phaseIndexAtP, phaseP, nearestFrameIndex, clamp01 } from "./sync.js";
+import { makeTimeline, timeAtP, pAtTime, phaseIndexAtP, phaseP, nearestFrameIndex, clamp01,
+  standardAnchors, stdFrameAtP, phaseWarp, warpAudit } from "./sync.js";
 import { drawVideoPane } from "./anim.js";
 import { analyzeClip } from "./posecheck.js";
 import { detectDirection } from "./direction.js";
@@ -41,22 +42,13 @@ function esc(s) {
 //    · 임팩트 구간이 시작되는 p=4/7 에서 표준은 정확히 CONTACT(s3) — 기존 정렬 유지.
 //  4단계(READY · TURN · CONTACT · FINISH):
 //    a = [0, mid(s0,s1), s1, mid(s1,s2)(가속), s2(임팩트), mid(s2,s3), s3(마무리), N]
+// 2026-12-23: 단계 고정 워프의 표준 쪽 앵커·보간은 sync.js(standardAnchors / stdFrameAtP)에 있다.
+// 여기서는 기존 이름을 그대로 유지해 부른다(기존 검증·UI 호환).
 export function viewerAnchors(stages, N) {
-  const f = stages.map(s => s.frame);
-  const mid = (a, b) => Math.round((a + b) / 2);
-  const a = (stages.length >= 5)
-    ? [0, f[0] > 0 ? f[0] : Math.max(1, mid(f[0], f[1])), f[1], f[2], f[3], mid(f[3], f[4]), f[4], N]
-    : [0, Math.max(1, mid(f[0], f[1])), f[1], mid(f[1], f[2]), f[2], mid(f[2], f[3]), f[3], N];
-  // 엄격 증가(방어): 경계 프레임이 붙어 있는 비정상 스테이지에서도 정지 구간이 생기지 않게
-  for (let k = 1; k < a.length; k++) a[k] = Math.min(N, Math.max(a[k], a[k - 1] + 1));
-  return a;
+  return standardAnchors(stages, N) || [];
 }
 export function viewerFrameForP(p, stages, N) {
-  const a = viewerAnchors(stages, N);
-  const pos = clamp01(p) * 7;
-  let k = Math.floor(pos); if (k > 6) k = 6;
-  const fr = pos - k;
-  return a[k] + (a[k + 1] - a[k]) * fr;
+  return stdFrameAtP(standardAnchors(stages, N), p);
 }
 
 export function createPlayer() {
@@ -74,7 +66,9 @@ export function createPlayer() {
     warn: g("cmpUpperWarn"),
     autoAlign: g("cmpAutoAlign"), mirror: g("cmpMirror"), resetAlign: g("cmpResetAlign"),
     dirBadge: g("cmpDirBadge"),
-    scale: g("cmpScale"), scaleVal: g("cmpScaleVal"), shiftX: g("cmpShiftX"), shiftY: g("cmpShiftY")
+    scale: g("cmpScale"), scaleVal: g("cmpScaleVal"), shiftX: g("cmpShiftX"), shiftY: g("cmpShiftY"),
+    anchorBar: g("cmpAnchorBar"), anchorNow: g("cmpAnchorNow"), nudgeMinus: g("cmpNudgeMinus"),
+    nudgePlus: g("cmpNudgePlus"), anchorReset: g("cmpAnchorReset"), anchorMsg: g("cmpAnchorMsg")
   };
   if (!ui.card || !ui.video || !ui.overlay) return null;
 
@@ -86,6 +80,9 @@ export function createPlayer() {
     phaseRows: null, onPhase: null, ovOp: 0.65,
     clip: null, align: { mirror: false, scale: 1, dx: 0, dy: 0 }, lastAlign: null,
     dir: null, dirApplied: false, dirManual: false,   // 2026-12-23: 영상 방향 자동 판정 결과 · 적용 여부 · 수동 반전
+    impactInfo: null,                                  // 2026-12-23: {tImpact, autoT, manual, imp, impAuto}
+    onAnchor: null, onAnchorReset: null,               // 📍 지금이 임팩트 → app의 재계산 콜백
+    anchorFlash: 0,
     v: { frame: ui.frame, win: null, loaded: false, ready: false, failed: false, strokeId: "", stages: null, N: 0, fps: 1000, lastFrame: -1, timer: 0, wantStroke: "" }
   };
 
@@ -333,6 +330,78 @@ export function createPlayer() {
     });
   }
 
+  // ── 2026-12-23: 📍 지금이 임팩트 1탭 고정 + ±0.05s 미세 조정 ─────────────
+  // 영상은 그대로 두고, 지금 보고 있는 시점(또는 ±0.05초 옮긴 시점)을 새 임팩트로 못 박는다.
+  // app의 onAnchor 콜백이 analyzePhases를 다시 돌려 7국면 타임라인·지표·3D 단계 고정 워프를
+  // 전부 새 임팩트 기준으로 다시 잠그고, 그 뒤 p=4/7(CONTACT)로 이동한다.
+  function syncAnchorUI() {
+    const inf = st.impactInfo;
+    if (ui.anchorReset) ui.anchorReset.hidden = !(inf && inf.manual);
+    if (ui.anchorNow) {
+      ui.anchorNow.classList.toggle("on", !!(inf && inf.manual));
+      ui.anchorNow.setAttribute("aria-pressed", inf && inf.manual ? "true" : "false");
+      ui.anchorNow.title = inf
+        ? ("지금 영상 시점을 임팩트로 고정 — 현재 임팩트 " + inf.tImpact.toFixed(2) + "초" + (inf.manual ? " (수동 보정)" : " (자동 검출)"))
+        : "지금 영상 시점을 임팩트로 고정";
+    }
+  }
+  function clearAnchorMsg() {
+    if (st.anchorFlash) { clearTimeout(st.anchorFlash); st.anchorFlash = 0; }
+    if (ui.anchorMsg) ui.anchorMsg.textContent = "";
+  }
+  function showAnchorMsg(txt) {
+    if (!ui.anchorMsg) return;
+    ui.anchorMsg.textContent = txt || "";
+    if (st.anchorFlash) { clearTimeout(st.anchorFlash); st.anchorFlash = 0; }
+    if (txt) st.anchorFlash = setTimeout(() => { if (ui.anchorMsg) ui.anchorMsg.textContent = ""; st.anchorFlash = 0; }, 4500);
+  }
+  function currentAnchorTime() {
+    const v = ui.video;
+    if (v && !st.clock && v.readyState >= 1 && isFinite(v.currentTime) && (v.currentSrc || v.getAttribute("src"))) {
+      return Math.max(0, v.currentTime);
+    }
+    return st.tl ? timeAtP(st.tl, st.p) : 0;
+  }
+  function anchorNow() {
+    if (!st.ready || !st.tl) return null;
+    if (st.playing) pause();
+    const curT = currentAnchorTime();
+    if (typeof st.onAnchor !== "function") return null;
+    const res = st.onAnchor(curT, { kind: "now" });
+    if (!res || !res.ok) { showAnchorMsg("임팩트를 고정하지 못했어요"); return null; }
+    seekTo(phaseP(4, st.tl), { sync: true });
+    showAnchorMsg("📍 임팩트 고정: " + res.tImpact.toFixed(2) + "초 · 단계 재정렬 완료");
+    return res;
+  }
+  function nudgeImpact(delta) {
+    if (!st.ready || !st.tl) return null;
+    if (st.playing) pause();
+    const base = st.tl.bnd[4];
+    const target = base + delta;
+    if (typeof st.onAnchor !== "function") return null;
+    const res = st.onAnchor(target, { kind: delta > 0 ? "plus" : "minus", delta: delta });
+    if (!res || !res.ok) { showAnchorMsg("임팩트를 움직이지 못했어요"); return null; }
+    seekTo(phaseP(4, st.tl), { sync: true });
+    const sign = delta > 0 ? "+" : "−";
+    showAnchorMsg("임팩트 " + sign + Math.abs(delta).toFixed(2) + "초 → " + res.tImpact.toFixed(2) + "초 · 단계 재정렬 완료");
+    return res;
+  }
+  function resetImpactAuto() {
+    if (!st.ready || !st.tl) return null;
+    if (st.playing) pause();
+    if (typeof st.onAnchorReset !== "function") return null;
+    const res = st.onAnchorReset();
+    if (!res || !res.ok) return null;
+    seekTo(phaseP(4, st.tl), { sync: true });
+    showAnchorMsg("자동 검출로 복귀: " + res.tImpact.toFixed(2) + "초 · 단계 재정렬 완료");
+    return res;
+  }
+  function goPhase(k) {
+    if (!st.ready || !st.tl) return false;
+    seekTo(phaseP(k | 0, st.tl), { sync: true });
+    return true;
+  }
+
   // ── 그리기 ────────────────────────────────────────────────────────────
   function render(opts) {
     if (!st.ready) return;
@@ -378,6 +447,8 @@ export function createPlayer() {
       p: p, tVideo: t, myFrameT: myFrame ? myFrame.t : null, myFrameIdx: myIdx,
       phaseK: k, phaseLabel: ph.label || "", mode: st.mode, showMe: showMe, showStd: showStd,
       playing: st.playing, rate: st.rate, guides: st.guides, clock: st.clock, videoTime: ui.video.currentTime,
+      tImpact: st.tl ? +st.tl.bnd[4].toFixed(3) : null,
+      manual: !!(st.impactInfo && st.impactInfo.manual),
       viewerReady: st.v.ready, viewerStroke: st.v.ready ? st.v.strokeId : null, viewerFrame: st.v.lastFrame
     };
   }
@@ -498,6 +569,7 @@ export function createPlayer() {
   function setData(d, opts) {
     const o = opts || {};
     const keepP = !!o.keepP;
+    const keepDir = !!o.keepDir;   // 2026-12-23: 임팩트 앵커 보정은 방향 자동 맞춤(az/mirror)을 건드리지 않는다
     const prevP = st.p;
     st.frames = d.frames;
     st.phases = d.phases;
@@ -505,15 +577,23 @@ export function createPlayer() {
     st.stroke = d.stroke || "fh";
     st.W = d.W || 0; st.H = d.H || 0;
     st.phaseRows = d.phaseRows || null;
+    st.impactInfo = d.impact || null;
     st.tl = makeTimeline(d.phases, d.frames);
     st.ready = !!(st.tl && st.frames && st.frames.length);
+    clearAnchorMsg();
+    syncAnchorUI();
     if (!st.ready) return;
     // 3.3: 선수 안정 박스·상체 타당성(자동 정렬 + 보조선 환각 억제 + 경고 배지)
     st.clip = analyzeClip(d.frames, st.W, st.H);
     if (!keepP) { st.align.scale = 1; st.align.dx = 0; st.align.dy = 0; }
-    // 2026-12-23: 새 분석(또는 다른 후보 스윙)이면 방향을 다시 판별하고 수동 반전을 초기화한다
-    st.align.mirror = false; st.dirManual = false;
-    computeDir();
+    // 2026-12-23: 새 분석(또는 다른 후보 스윙)이면 방향을 다시 판별하고 수동 반전을 초기화한다.
+    //  단, 임팩트 앵커 보정(keepDir)은 기존 방향 맞춤 결과를 그대로 유지한다.
+    if (!keepDir) {
+      st.align.mirror = false; st.dirManual = false;
+      computeDir();
+    } else if (!st.dir) {
+      computeDir();
+    }
     syncAlignUI();
     setViewerStroke(st.stroke);
     if (d.videoUrl && d.videoUrl !== st.url) {
@@ -536,6 +616,8 @@ export function createPlayer() {
     st.ready = false; st.frames = null; st.phases = null; st.tl = null; st.p = 0;
     st.chipsFor = ""; st.last = null; st.lastMe = null; st.clip = null; st.lastAlign = null;
     st.dir = null; st.dirApplied = false; st.dirManual = false;
+    st.impactInfo = null;
+    clearAnchorMsg(); syncAnchorUI();
     updateDirBadge();
     updatePlay();
   }
@@ -627,6 +709,11 @@ export function createPlayer() {
     st.align.dy = Math.max(-0.3, Math.min(0.3, v / 100));
     pushAlign();
   });
+  // 2026-12-23: 📍 지금이 임팩트 · ±0.05s · 자동 복귀
+  if (ui.anchorNow) ui.anchorNow.addEventListener("click", () => { anchorNow(); });
+  if (ui.nudgeMinus) ui.nudgeMinus.addEventListener("click", () => { nudgeImpact(-0.05); });
+  if (ui.nudgePlus) ui.nudgePlus.addEventListener("click", () => { nudgeImpact(0.05); });
+  if (ui.anchorReset) ui.anchorReset.addEventListener("click", () => { resetImpactAuto(); });
   ui.video.addEventListener("loadedmetadata", () => {
     if (ui.video.videoWidth && ui.video.videoHeight) {
       st.W = ui.video.videoWidth; st.H = ui.video.videoHeight;
@@ -696,12 +783,32 @@ export function createPlayer() {
         viewer: vs ? { az: +(+vs.az).toFixed(2), camAzDeg: vs.camAzDeg, mirror: !!vs.mirror, align: !!vs.align, stroke: st.v.strokeId } : null
       };
     },
-    recomputeDir: () => { computeDir(); applyDirection(); return st.dir; }
+    recomputeDir: () => { computeDir(); applyDirection(); return st.dir; },
+    // 2026-12-23: 임팩트 1탭 고정 · 미세 조정 · 단계 고정 워프 검증용
+    anchorNow: () => anchorNow(),
+    nudgeImpact: (d) => nudgeImpact(Number(d) || 0),
+    resetImpactAuto: () => resetImpactAuto(),
+    goPhase: (k) => goPhase(k),
+    impactInfo: () => (st.impactInfo ? Object.assign({}, st.impactInfo) : null),
+    anchorMsg: () => (ui.anchorMsg ? ui.anchorMsg.textContent : ""),
+    warp: () => {
+      if (!st.tl || !st.v.stages || !(st.v.N > 0)) return null;
+      const w = phaseWarp(st.tl, st.v.stages, st.v.N);
+      return { u: w.u.slice(), s: w.s.slice(), n: w.n };
+    },
+    warpAudit: (steps) => {
+      if (!st.tl || !st.v.stages || !(st.v.N > 0)) return null;
+      return warpAudit(phaseWarp(st.tl, st.v.stages, st.v.N), steps || 1400);
+    }
   };
 
   return {
     setData: setData, reset: reset, render: render, setConfidence: setConfidence, applyMode: applyMode,
     setPhaseListener: fn => { st.onPhase = (typeof fn === "function") ? fn : null; },
+    setAnchorHandler: fn => { st.onAnchor = (typeof fn === "function") ? fn : null; },
+    setAnchorResetHandler: fn => { st.onAnchorReset = (typeof fn === "function") ? fn : null; },
+    goPhase: goPhase, warp: () => (st.tl && st.v.stages && st.v.N > 0 ? phaseWarp(st.tl, st.v.stages, st.v.N) : null),
+    warpAudit: (steps) => (st.tl && st.v.stages && st.v.N > 0 ? warpAudit(phaseWarp(st.tl, st.v.stages, st.v.N), steps || 1400) : null),
     phaseRows: () => (st.phaseRows || []).map(a => (a || []).map(r => ({ k: r.k, label: r.label, flag: !!r.flag, status: r.status }))),
     currentPhase: () => (st.last ? st.last.phaseK : null)
   };

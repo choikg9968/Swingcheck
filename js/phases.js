@@ -4,7 +4,7 @@
 //  - 정지 판정 바닥(하위 20% 분위×1.5)을 넣어 지터로 "정지 구간 없음"이 되지 않게
 // 여기에 검출 신뢰도(confidence)와 임팩트 수동 보정을 더했다.
 import { IDX } from "./geom.js";
-import { findSwingCandidates } from "./impact.js";
+import { findSwingCandidates, refineServeImpact } from "./impact.js";
 import { STROKE_BASE } from "./standard.js";
 
 export const PHASES = [
@@ -363,7 +363,14 @@ export function analyzePhases(frames, W, H, hand, stroke, impOverride, opts) {
     lo: ci > 0 ? Math.floor((list[ci - 1].idx + sel.idx) / 2) : 0,
     hi: ci + 1 < list.length ? Math.floor((sel.idx + list[ci + 1].idx) / 2) : n - 1
   };
-  const impAuto = sel.idx;
+  // 2026-12-23: 서브 자동 임팩트는 점수 피크가 아니라 그 뒤에 팔을 위로 뻗은 '정점'으로 보정한다.
+  // (레그 드라이브·라켓 드랍의 속도 스파이크가 타점보다 0.1~0.2초 먼저 잡히던 문제)
+  const impScorePeak = sel.idx;
+  let impAuto = impScorePeak;
+  if (stroke === "serve" || STROKE_BASE[stroke] === "serve") {
+    const refined = refineServeImpact(candRes.feat, impScorePeak, seg, {});
+    if (isFinite(refined) && refined >= seg.lo && refined <= seg.hi) impAuto = refined;
+  }
   const imp = (impOverride !== undefined && impOverride !== null)
     ? Math.max(seg.lo, Math.min(seg.hi, Math.round(impOverride)))
     : impAuto;
@@ -389,7 +396,7 @@ export function analyzePhases(frames, W, H, hand, stroke, impOverride, opts) {
   const dur = frames[frames.length - 1].t - frames[0].t;
   if (dur < 0.6) reasons.push("영상이 너무 짧음(" + dur.toFixed(1) + "초)");
   return {
-    imp: imp, impAuto: impAuto, tImpact: frames[imp].t, phases: phases,
+    imp: imp, impAuto: impAuto, impScorePeak: impScorePeak, tImpact: frames[imp].t, phases: phases,
     confidence: { level: reasons.length === 0 ? "high" : "low", reasons: reasons },
     found: found, total: n, detection: detection,
     candidates: list.map(x => ({ idx: x.idx, t: x.t, score: Math.round(x.score * 1000) / 1000 })),

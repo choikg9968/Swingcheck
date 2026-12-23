@@ -255,6 +255,16 @@
           <input type="range" id="cmpSlider" min="0" max="1000" step="1" value="0" aria-label="스윙 진행률">
           <div class="cmp-ticks" id="cmpTicks" aria-hidden="true"></div>
         </div>
+        <!-- 2026-12-23: 📍 지금이 임팩트 1탭 고정 + ±0.05s 미세 조정 (나란히·겹쳐 보기 전용) -->
+        <div class="cmp-anchorbar" id="cmpAnchorBar">
+          <div class="cmp-anchor-row" role="group" aria-label="임팩트 시점 고정과 미세 조정">
+            <button type="button" class="cmp-anchor-btn nudge" id="cmpNudgeMinus" aria-label="임팩트 시점 0.05초 앞으로">−0.05s</button>
+            <button type="button" class="cmp-anchor-btn now" id="cmpAnchorNow" aria-label="지금 영상 시점을 임팩트로 고정" aria-pressed="false">📍 지금이 임팩트</button>
+            <button type="button" class="cmp-anchor-btn nudge" id="cmpNudgePlus" aria-label="임팩트 시점 0.05초 뒤로">+0.05s</button>
+            <button type="button" class="cmp-anchor-btn reset" id="cmpAnchorReset" aria-label="자동 검출 임팩트로 되돌리기" hidden>자동</button>
+          </div>
+          <p class="cmp-anchor-msg" id="cmpAnchorMsg" role="status" aria-live="polite"></p>
+        </div>
         <div class="cmp-phase"><span id="cmpPhaseName">1/7 · 준비 · 0.00초</span><span class="cmp-pct" id="cmpReadout">0%</span></div>
         <p class="cmp-note" id="cmpNote"></p>
         <div class="cmp-chips" id="phaseChips" role="group" aria-label="7단계"></div>

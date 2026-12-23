@@ -142,6 +142,78 @@ export function scoreSeries(feat, stroke) {
   return { score: sm, raw: score, parts: parts, max: max, weights: w };
 }
 
+// ── 2026-12-23: 서브 자동 임팩트 '정점' 보정 ────────────────────────────────
+// 서브는 손목 속도의 '가속 스파이크'(레그 드라이브·라켓 드랍 채찍 시작)가
+// 타점(팔을 위로 끝까지 뻗어 공을 맞히는 순간)보다 0.1~0.2초 먼저 온다.
+// 점수 피크만 쓰면 내 영상은 라켓이 아직 등 뒤에 있을 때 임팩트로 찍히고
+// 표준 3D는 이미 CONTACT에 서서 자세가 어긋난다(사용자 실기기 캡처 2026-12-23).
+// 후보 스윙 구간 안에서 '치는 손(dominant wrist)'이 가장 높이 올라간 정점(y 최소)을 찾고,
+// 그 정점에서 어깨–손목 신전(ext)·팔꿈치 폄(elbow)이 큰 쪽으로 동점을 가른다.
+// 지상격·발리는 건드리지 않는다 — analyzePhases가 stroke==='serve'일 때만 부른다.
+export function refineServeImpact(feat, impIdx, seg, opts) {
+  const o = opts || {};
+  const rows = feat && feat.rows ? feat.rows : null;
+  const ok = feat && feat.ok ? feat.ok : null;
+  if (!rows || !ok || !ok.length || !rows[impIdx]) return impIdx;
+  const r0 = rows[impIdx];
+  const t0 = r0.t;
+  const segLo = seg && isFinite(seg.lo) ? Math.max(0, seg.lo) : 0;
+  const segHi = seg && isFinite(seg.hi) ? Math.min(rows.length - 1, seg.hi) : rows.length - 1;
+  // 후보(점수 피크) 기준 −0.15초 ~ +0.55초. 속도 스파이크가 먼저 찍혀도 그 뒤에 올라온
+  // 정점을 포함하고, 구간 경계 밖(다른 스윙)으로는 넘지 않는다.
+  const BACK = o.back === undefined ? 0.15 : o.back;
+  const FWD = o.fwd === undefined ? 0.55 : o.fwd;
+  const minVis = o.minVis === undefined ? 0.4 : o.minVis;
+  const win = [];
+  for (const i of ok) {
+    if (i < segLo || i > segHi) continue;
+    const r = rows[i];
+    if (!r || !(r.wv >= minVis)) continue;
+    if (r.t < t0 - BACK - 1e-9 || r.t > t0 + FWD + 1e-9) continue;
+    win.push(i);
+  }
+  if (win.length < 3) return impIdx;
+  // 1) 정점: 치는 손목 y 최소(화면 위쪽 = 가장 높은 지점). 3점 중앙값으로 단일 프레임 튐을 누른다.
+  let apexI = -1, apexY = Infinity;
+  for (const i of win) {
+    const vals = [rows[i].wy];
+    const a = rows[i - 1], b = rows[i + 1];
+    if (a && a.wv >= 0.25) vals.push(a.wy);
+    if (b && b.wv >= 0.25) vals.push(b.wy);
+    vals.sort((x, y) => x - y);
+    const med = vals[vals.length >> 1];
+    if (med < apexY) { apexY = med; apexI = i; }
+  }
+  if (apexI < 0) return impIdx;
+  const apexRow = rows[apexI];
+  // 2) 명확한 상승 정점인지: 후보 이전에 있던 낮은 손목보다 몸통길이의 12% 이상 높아야 한다.
+  let baseY = r0.wy;
+  for (const i of win) if (rows[i].t <= t0 && rows[i].wy > baseY) baseY = rows[i].wy;
+  const tlPx = Math.max(1, apexRow.tl || r0.tl || 1);
+  const rise = baseY - apexRow.wy;                // 양수 = 정점이 더 높음
+  if (!(rise >= (o.minRise === undefined ? 0.12 : o.minRise) * tlPx)) return impIdx;
+  // 3) 정점이 평평하면(체고 차 ≤ 8% 몸통길이 · ±0.12초) 팔 신전(ext)·팔꿈치 폄(elbow)으로 동점을 가른다.
+  const span = win.filter(i => rows[i].wy <= apexRow.wy + 0.08 * tlPx && Math.abs(rows[i].t - apexRow.t) <= 0.12);
+  const pool = span.length ? span : [apexI];
+  let extMax = -Infinity, extMin = Infinity, elMax = -Infinity, elMin = Infinity;
+  for (const i of pool) {
+    const r = rows[i];
+    if (isFinite(r.ext)) { extMax = Math.max(extMax, r.ext); extMin = Math.min(extMin, r.ext); }
+    if (isFinite(r.elbow)) { elMax = Math.max(elMax, r.elbow); elMin = Math.min(elMin, r.elbow); }
+  }
+  const extSpan = Math.max(1e-6, extMax - extMin), elSpan = Math.max(1e-6, elMax - elMin);
+  let best = apexI, bs = -Infinity;
+  for (const i of pool) {
+    const r = rows[i];
+    const hn = 1 - Math.min(1, Math.max(0, (r.wy - apexRow.wy) / Math.max(1e-6, 0.08 * tlPx)));
+    const en = isFinite(r.ext) ? (r.ext - extMin) / extSpan : 0;
+    const ln = isFinite(r.elbow) ? (r.elbow - elMin) / elSpan : 0;
+    const s = 0.60 * hn + 0.25 * en + 0.15 * ln;
+    if (s > bs + 1e-9) { bs = s; best = i; }
+  }
+  return best;
+}
+
 // 스윙 후보 목록. 시간 오름차순. 각 후보 {idx, t, score, parts}
 export function findSwingCandidates(frames, hand, W, H, stroke, opts) {
   const o = opts || {};

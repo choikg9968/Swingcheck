@@ -359,6 +359,22 @@ button{ font-family:inherit; color:inherit; }
 .cmp-note{ font-size:.78rem; line-height:1.45; color:var(--accent); background:var(--chip); border-radius:10px;
   padding:6px 9px; margin:6px 0 0; min-height:1.4em; }
 .cmp-chips{ display:grid; grid-template-columns:repeat(auto-fit, minmax(100px,1fr)); gap:5px; margin-top:8px; }
+/* 2026-12-23: 📍 지금이 임팩트 1탭 고정 + ±0.05s 미세 조정 (나란히·겹쳐 보기 전용 · 390px 한 줄) */
+.cmp-anchorbar{ margin-top:8px; display:flex; flex-direction:column; gap:4px; }
+.cmp-anchor-row{ display:flex; align-items:center; gap:5px; min-width:0; }
+.cmp-anchor-btn{ height:40px; border-radius:11px; border:1px solid var(--line); background:var(--card); color:var(--ink);
+  font-weight:800; font-size:.78rem; cursor:pointer; white-space:nowrap; min-width:0; padding:0 6px; letter-spacing:-.02em; }
+.cmp-anchor-btn.nudge{ flex:0 0 62px; font-size:.72rem; color:var(--muted); }
+.cmp-anchor-btn.now{ flex:1 1 auto; background:var(--court); border-color:var(--court); color:var(--ball); box-shadow:0 2px 0 #1b4a30; }
+.cmp-anchor-btn.now.on{ box-shadow:inset 0 0 0 2px var(--ball), 0 2px 0 #1b4a30; }
+.cmp-anchor-btn.now:active{ transform:translateY(1px); box-shadow:0 1px 0 #1b4a30; }
+.cmp-anchor-btn.nudge:active{ transform:scale(.97); }
+.cmp-anchor-btn.reset{ flex:0 0 46px; font-size:.7rem; color:var(--accent); }
+.cmp-anchor-btn.reset[hidden]{ display:none; }
+.cmp-anchor-msg{ margin:0; font-size:.72rem; font-weight:700; color:var(--accent); line-height:1.35; }
+.cmp-anchor-msg:empty{ display:none; }
+.cmp-card[data-mode="me"] .cmp-anchorbar,
+.cmp-card[data-mode="std"] .cmp-anchorbar{ display:none; }
 .cmp-chip{
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
   border:1px solid var(--line); background:var(--card); border-radius:14px; padding:7px 4px;

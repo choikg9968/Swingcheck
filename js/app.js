@@ -3,6 +3,7 @@ import { STANDARD, METRIC_INFO, STD_BADGE, STD_LIMIT,
   loadMeasuredMotion, measuredLoaded, motionSourceOf, motionMeta, badgeOf, limitOf, attributionOf, STD_CREDIT } from "./standard.js";
 import { measure, evaluate, lessonFor, fmtVal, fmtValue, fmtRange } from "./core.js";
 import { analyzePhases, phaseIdxOf, phaseLabel } from "./phases.js";
+import { nearestFrameIndex } from "./sync.js";
 import { loadModel, extractFrames, probeVideo, adaptiveFpsFor, MAX_ANALYSIS_DUR } from "./pose.js";
 import { createPlayer } from "./player.js";
 import { readPref, writePref, readSess, writeSess, listRecords, saveRecord, updateRecord, clearRecords, saveLastError } from "./store.js";
@@ -330,6 +331,43 @@ function recomputeAll(opts) {
   return true;
 }
 
+// ── 2026-12-23: 📍 지금이 임팩트 1탭 고정 — 시각(초)으로 임팩트 프레임을 지정한다 ─────────────
+//  impOverride는 프레임 인덱스다. 사용자가 영상에서 멈춘 시각 curT를 가장 가까운 분석 프레임으로
+//  바꿔 analyzePhases에 넘기면, 7국면 타임라인·지표·3D 단계 고정 워프가 전부 그 프레임 기준으로
+//  다시 잠긴다(tImpact → p=4/7 → 표준 CONTACT 정확히 매핑). 다중동작 영상에서는 현재 고른
+//  동작(state.candidate)의 앵커만 바꾸고 다른 동작 후보들은 그대로 둔다.
+function syncCandidateSummary() {
+  const k = state.candidate, a = state.analysis, r = state.report;
+  if (!a || !r || !state.candScores || state.candScores[k] === undefined) return;
+  state.candScores[k] = Object.assign({}, state.candScores[k], { score: r.score, grade: r.grade, t: a.tImpact, imp: a.imp });
+  if (state.candWins && state.candWins[k]) {
+    state.candWins[k] = Object.assign({}, state.candWins[k], { tImpact: a.tImpact, imp: a.imp });
+  }
+}
+function applyImpactTime(tSec) {
+  if (!state.frames || !state.analysis) return null;
+  const i = nearestFrameIndex(state.frames, tSec);
+  if (i < 0) return null;
+  const auto = state.analysis.impAuto;
+  const ov = (i === auto) ? null : i;
+  if (!recomputeAll({ impOverride: ov })) return null;
+  const a = state.analysis;
+  syncCandidateSummary();
+  renderAll(true, { keepDir: true });
+  if (state.recordKey) updateRecord(state.recordKey, makeRecord());
+  return { ok: true, tImpact: a.tImpact, autoT: state.frames[a.impAuto] ? state.frames[a.impAuto].t : null,
+    manual: state.impactOverride !== null, imp: a.imp, impAuto: a.impAuto };
+}
+function resetImpactAuto() {
+  if (!state.frames || !state.analysis) return null;
+  if (!recomputeAll({ impOverride: null })) return null;
+  const a = state.analysis;
+  syncCandidateSummary();
+  renderAll(true, { keepDir: true });
+  if (state.recordKey) updateRecord(state.recordKey, makeRecord());
+  return { ok: true, tImpact: a.tImpact, autoT: a.tImpact, manual: false, imp: a.imp, impAuto: a.impAuto };
+}
+
 // 후보 하나의 점수만 따로 계산한다("각각 분석"·자동 전체 분석)
 function scoreCandidate(k) {
   const a = analyzePhases(state.frames, state.W, state.H, state.hand, state.stroke, null, { candidate: k });
@@ -359,9 +397,10 @@ function makeRecord() {
 }
 
 // ---- 그리기 ----
-function renderAll(keepP) {
+function renderAll(keepP, renderOpts) {
   const r = state.report, a = state.analysis;
   if (!r || !a) return;
+  const keepDir = !!(renderOpts && renderOpts.keepDir);
   const cands = state.candidates || [];
   const multi = cands.length > 1;
   // 스코어카드
@@ -439,8 +478,12 @@ function renderAll(keepP) {
         videoUrl: state.video ? state.video.url : "",
         frames: state.frames, phases: a.phases, hand: state.hand,
         W: state.W, H: state.H,
-        phaseRows: pr, stroke: state.stroke
-      }, { keepP: !!keepP });
+        phaseRows: pr, stroke: state.stroke,
+        impact: {
+          tImpact: a.tImpact, autoT: state.frames[a.impAuto] ? state.frames[a.impAuto].t : null,
+          manual: state.impactOverride !== null, imp: a.imp, impAuto: a.impAuto
+        }
+      }, { keepP: !!keepP, keepDir: keepDir });
       player.setConfidence(a.confidence);
       const k = (player.currentPhase && player.currentPhase() !== null) ? player.currentPhase() : 0;
       renderPhaseCard(k, true);
@@ -759,10 +802,14 @@ function bind() {
   impEl.addEventListener("change", () => {
     if (!state.frames) return;
     const i = parseInt(impEl.value, 10);
-    if (recomputeAll({ impOverride: i === state.analysis.impAuto ? null : i })) renderAll(true);
+    if (recomputeAll({ impOverride: i === state.analysis.impAuto ? null : i })) {
+      syncCandidateSummary();
+      renderAll(true, { keepDir: true });
+    }
   });
   $("resetImpact").addEventListener("click", () => {
-    if (recomputeAll({ impOverride: null })) renderAll(true);
+    const res = resetImpactAuto();
+    if (res && player && player.goPhase) player.goPhase(4);
   });
   $("saveBtn").addEventListener("click", doSave);
   $("clearHist").addEventListener("click", () => {
@@ -793,6 +840,8 @@ async function boot() {
   try { await loadMeasuredMotion("./standard_motion.json"); } catch (e) { /* 합성 폴백 */ }
   player = createPlayer();
   if (player && player.setPhaseListener) player.setPhaseListener(k => renderPhaseCard(k, false));
+  if (player && player.setAnchorHandler) player.setAnchorHandler(t => applyImpactTime(t));
+  if (player && player.setAnchorResetHandler) player.setAnchorResetHandler(() => resetImpactAuto());
   bind();
   syncPreciseUI();
   renderHistory();
@@ -863,6 +912,16 @@ window.__swingTest = {
   preciseEstimate: (dur) => preciseEstimate(dur),
   analyzeEach: () => analyzeEach(),
   selectCandidate: (k) => selectCandidate(k),
+  applyImpactTime: (t) => applyImpactTime(t),
+  resetImpactAuto: () => resetImpactAuto(),
+  impactInfo: () => {
+    const a = state.analysis;
+    return a ? { imp: a.imp, impAuto: a.impAuto, impScorePeak: a.impScorePeak, tImpact: a.tImpact,
+      autoT: state.frames[a.impAuto] ? state.frames[a.impAuto].t : null,
+      manual: state.impactOverride !== null, candidate: state.candidate } : null;
+  },
+  warp: () => (player && player.warp ? player.warp() : null),
+  warpAudit: (steps) => (player && player.warpAudit ? player.warpAudit(steps) : null),
   metricPhase: (k) => phaseOfMetric(k),
   phaseState: () => {
     const q = sel => document.querySelector(sel);
