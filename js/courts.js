@@ -2211,24 +2211,26 @@ function renderCoachPanel() {
   renderLiveList();
 }
 function coachCardHTML(p) {
-  const c = coachCourt(p);
   const isCoach = p.kind === "coach";
-  const title = isCoach ? p.name : p.academy;
-  const sub = isCoach ? (p.academy + " · " + p.role) : ("소속 코치진(실명 미확인) · " + p.role);
-  const avatar = esc(title.replace(/^\(/, "").slice(0, 1));
+  const isLsn = p.kind === "lesson";
+  const c = isLsn ? { name: p.name, lat: p.lat, lng: p.lng } : coachCourt(p);
+  const title = isLsn ? (p.name || "") : (isCoach ? p.name : p.academy);
+  const sub = isLsn ? [p.area || "", p.role || "레슨·아카데미"].filter(Boolean).join(" · ")
+    : (isCoach ? (p.academy + " · " + p.role) : ("소속 코치진(실명 미확인) · " + p.role));
+  const avatar = esc(String(title || "?").replace(/^\(/, "").slice(0, 1));
   const phoneTel = p.phone ? String(p.phone).replace(/[^0-9+]/g, "") : "";
-  let h = '<article class="co-card ' + (isCoach ? "coach" : "academy") + '" data-co="' + esc(p.id) + '">';
+  let h = '<article class="co-card ' + (isLsn ? "lesson" : (isCoach ? "coach" : "academy")) + '" data-co="' + esc(p.id) + '">';
   h += '<div class="co-head"><span class="co-avatar" aria-hidden="true">' + avatar + '</span>' +
     '<div class="co-titles"><h3 class="co-name">' + esc(title) + '</h3><p class="co-sub">' + esc(sub) + '</p></div>' +
     '<span class="co-region">' + esc(REGION_NAME[p.region] || "") + '</span></div>';
   if (lessonBookingLink(p)) h += '<div class="ct-badges"><span class="ct-badge book t1">예약 링크</span></div>';
   h += '<dl class="co-facts">';
-  h += '<dt>' + (isCoach ? "소속" : "구분") + '</dt><dd>' + esc(isCoach ? p.academy + " · " + p.role : p.role) + '</dd>';
-  h += '<dt>지역</dt><dd>' + esc((REGION_NAME[p.region] || "") + " · " + p.area) + '</dd>';
+  h += '<dt>' + (isCoach ? "소속" : "구분") + '</dt><dd>' + esc(isLsn ? (p.role || "레슨·아카데미") : (isCoach ? p.academy + " · " + p.role : p.role)) + '</dd>';
+  h += '<dt>지역</dt><dd>' + esc((REGION_NAME[p.region] || "") + " · " + (p.area || "")) + '</dd>';
   h += '<dt>레슨</dt><dd>' + esc(p.lesson || "미확인") + '</dd>';
   h += '<dt>요금</dt><dd>' + esc(p.fee || "미확인") + '</dd>';
   h += '<dt>운영</dt><dd>' + esc(p.hours || "미확인") + '</dd>';
-  h += '<dt>경력·자격</dt><dd>' + esc(p.credential || "미확인") + '</dd>';
+  if (!isLsn) h += '<dt>경력·자격</dt><dd>' + esc(p.credential || "미확인") + '</dd>';
   if (p.phone) h += '<dt>전화</dt><dd><a href="tel:' + esc(phoneTel) + '">' + esc(p.phone) + '</a></dd>';
   else h += '<dt>전화</dt><dd>미확인</dd>';
   h += '<dt>주소</dt><dd>' + esc(p.address || "미확인") + '</dd>';
@@ -2244,9 +2246,9 @@ function coachCardHTML(p) {
       '<a class="ct-nav-btn naver co-nav-btn" data-nav="naver" data-fallback="' + esc(n.fallback.naver) + '" href="' + esc(n.naverApp) + '">네이버지도</a>' +
       '</div>';
   } else {
-    h += '<a class="co-btn co-map-link" href="' + esc("https://map.kakao.com/link/search/" + encodeURIComponent(p.academy)) + '">카카오맵에서 위치 보기</a>';
+    h += '<a class="co-btn co-map-link" href="' + esc("https://map.kakao.com/link/search/" + encodeURIComponent(title)) + '">카카오맵에서 위치 보기</a>';
   }
-  h += '<button type="button" class="co-btn co-share-btn" data-co-share="' + esc(p.id) + '">카톡·친구 공유</button>';
+  if (!isLsn) h += '<button type="button" class="co-btn co-share-btn" data-co-share="' + esc(p.id) + '">카톡·친구 공유</button>';
   h += '</div></article>';
   return h;
 }
