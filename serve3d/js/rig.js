@@ -407,7 +407,11 @@ export function applyLeftGrip(rig, S, butt, opts) {
       const relp = p.clone().sub(Bp);
       const along = relp.dot(Sx);
       let Rc, c;
-      if (o.throat && o.axisX) {
+      // 3.12.1: ik(양손 백핸드) 그립이라도 손가락이 V자 목 구간(칼라 끝 ~ 목 팔 끝)에 있으면 목 팔을 감는다 —
+      //        스플릿스텝 착지처럼 손이 목(20.4~38.4 cm)에 있을 때 핸들 축 반지름으로 감으면 목팔 안으로 파고든다.
+      const localY = along / scale;
+      const inThroatSpan = localY >= RACKET_DIM.collarEnd && localY <= RACKET_DIM.armY1;
+      if ((o.throat || inThroatSpan) && o.axisX) {
         // v3.12: 오픈 V자 목 — 손가락이 속한 쪽(side)의 목 팔 중심선 둘레를 감는다.
         const arm = racketArmAt(along / scale);
         const side = relp.dot(o.axisX) >= 0 ? 1 : -1;

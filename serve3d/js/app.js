@@ -3,7 +3,7 @@
 // 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
 //  · 상단 스윙 전환 바(한 페이지 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
 import * as THREE from "../../vendor/three.module.js";
-import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
+import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, racketArmAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
 import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
 
@@ -2552,6 +2552,61 @@ window.__pro = {
       palmCenterToAxisL: pcL.dist, palmCenterAlongL: pcL.along, palmCenterToAxisR: pcR.dist, palmCenterAlongR: pcR.along,
       palmGapL_min: +pg.min.toFixed(4), palmGapL_minAbs: +pg.minAbs.toFixed(4), palmGapR_min: +pgr.min.toFixed(4),
       fingers, tipClearMin: +tipClear.min.toFixed(3), tipClearMax: +tipClear.max.toFixed(3), padGapAbsMax: +gapAbsMax.toFixed(4) };
+  },
+  // 3.12.1: 왼손 목(요크) 랩 관통 검사 — 손가락 관절(01/02/03)·손끝·손바닥 중심을 "그 손가락이 감싸는 V자 목 팔"의
+  //   중심선(racketArmAt)까지 거리로 재서 (팔 반지름 + 손가락 반지름) 대비 여유(clear > 0 = 관통 없음)를 돌려준다.
+  //   (gripCheckL 의 handleR 은 목 엔벨롭(축→팔 바깥면) 기준이라 한쪽 팔을 감는 throat 랩에는 관통을 과대평가한다.)
+  gripCheckLThroat(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const fr = motion.frames[f], rk = fr.racket;
+    const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+    const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+    const Nk = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]);
+    const Xk = new THREE.Vector3().crossVectors(S, Nk).normalize();
+    const scale = DIM.racketScale;
+    const R = RACKET_DIM;
+    const throatMode = !!(motion.meta.leftGrip && motion.meta.leftGrip.mode === "throat");
+    const meas = (p, rf) => {
+      const rel = p.clone().sub(B); const al = rel.dot(S); const localY = al / scale;
+      const perpV = rel.clone().addScaledVector(S, -al);
+      if (localY >= R.collarEnd && localY <= R.armY1) {   // 3.12.1: throat 모드/ik 모드 모두 V자 목 구간은 목 팔 기준
+        const a = racketArmAt(localY);
+        const side = rel.dot(Xk) >= 0 ? 1 : -1;
+        const c = B.clone().addScaledVector(S, al).addScaledVector(Xk, side * a.x * scale);
+        const d = p.distanceTo(c) - (a.r + rf) * scale;
+        return { along: +al.toFixed(3), clear: +d.toFixed(4), ref: "arm", armX: +(a.x * scale).toFixed(4), armR: +(a.r * scale).toFixed(4) };
+      }
+      const hr = racketRadiusAt(al, scale, throatMode);
+      return { along: +al.toFixed(3), clear: +(perpV.length() - hr - rf).toFixed(4), ref: "axis", armX: 0, armR: +hr.toFixed(4) };
+    };
+    const fingers = {}; let clearMin = 1e9, clearMax = -1e9, argmin = null;
+    for (const fn of Object.keys(rig.fingersL || {})) {
+      const F = rig.fingersL[fn]; const out = { rf: F.rf };
+      for (let k = 0; k < 3; k++) {
+        out["0" + (k + 1)] = meas(rig.bones[F.names[k]].getWorldPosition(new THREE.Vector3()), F.rf);
+      }
+      const p3 = rig.bones[F.names[2]];
+      const q3 = p3.getWorldQuaternion(new THREE.Quaternion());
+      const tipDir = rig.fingerAimL[F.names[2]].clone().applyQuaternion(q3).normalize();
+      const tipPos = p3.getWorldPosition(new THREE.Vector3()).addScaledVector(tipDir, F.L[2]);
+      out.tip = meas(tipPos, F.rf);
+      for (const k of ["01", "02", "03", "tip"]) {
+        if (out[k].clear < clearMin) { clearMin = out[k].clear; argmin = fn + "." + k; }
+        if (out[k].clear > clearMax) clearMax = out[k].clear;
+      }
+      fingers[fn] = out;
+    }
+    // 손바닥 중심(손목 + m·0.09 + aG·0.02 + p·0.06, 왼손 rf=0) — 관통 검사는 손가락과 동일 기준
+    const wp = (n) => rig.bones[n].getWorldPosition(new THREE.Vector3());
+    const m = wp("middle_01_l").sub(wp("hand_l")).normalize();
+    const a = wp("pinky_01_l").sub(wp("index_01_l")); a.addScaledVector(m, -a.dot(m)).normalize();
+    const p = new THREE.Vector3().crossVectors(m, a).normalize(); p.negate();
+    const aG = new THREE.Vector3().crossVectors(p, m).normalize();
+    const palmC = wp("hand_l").addScaledVector(m, 0.09).addScaledVector(aG, 0.02).addScaledVector(p, 0.06);
+    const palm = meas(palmC, 0);
+    const wl = wp("hand_l");
+    return { frame: f, mode: throatMode ? "throat" : "ik", wrist: meas(wl, 0), palm, clearMin: +clearMin.toFixed(4), clearMax: +clearMax.toFixed(4), argmin, fingers };
   },
   // v2.1: 프레임 구간 왼손-핸들 시계열(긴 구간 검증용) — 렌더된 리그의 손목·팔꿈치 본 위치를 잰다
   leftHandSeries(lo, hi, step) {
