@@ -240,3 +240,23 @@ html.embed #loading { font-size: 11px; }
 html.embed-clear, html.embed-clear body { background: transparent !important; }
 html.embed-clear #app { background: transparent !important; }
 html.embed-clear #shutter2d { display: none; }
+
+
+/* ── 3.13: 공 궤적 범례 + 참고 영상 아웃링크 ───────────────────────────── */
+#ballLegend { position:absolute; left:16px; bottom:158px; display:flex; flex-direction:column; gap:5px; padding:9px 11px; background:rgba(8,12,16,.62); border:1px solid rgba(255,255,255,.10); border-radius:12px; font-size:11px; letter-spacing:.01em; color:#dfe7ee; backdrop-filter:blur(6px); z-index:6; max-width:min(46vw,300px); }
+#ballLegend[hidden]{ display:none; }
+#ballLegend .bl-row{ display:flex; align-items:center; gap:7px; white-space:nowrap; }
+#ballLegend em{ font-style:normal; opacity:.62; }
+#ballLegend .bl-dot{ width:18px; height:0; border-top:3px solid; flex:0 0 auto; }
+#ballLegend .bl-in{ border-top-style:dashed; border-color:#38bdf8; }
+#ballLegend .bl-out{ border-color:#ffb020; }
+#ballLegend .bl-rk{ border-color:#ccff00; }
+#ballLegend .ref-link{ display:inline-block; margin-top:4px; padding:7px 11px; border-radius:999px; background:#ccff00; color:#0b0e04; font-weight:800; font-size:11.5px; text-decoration:none; text-align:center; }
+#ballLegend .ref-link:hover{ filter:brightness(1.08); }
+#angles button#trajWideBtn.on { background: #38bdf8; border-color: #38bdf8; color: #04121c; box-shadow: 0 0 14px rgba(56,189,248,.45); }
+@media (max-width: 480px) {
+  #ballLegend { left:10px; bottom:162px; font-size:10px; padding:7px 9px; max-width:64vw; }
+  #ballLegend .ref-link { font-size:10.5px; padding:6px 9px; }
+}
+html.embed #ballLegend { left:8px; bottom:8px; font-size:9.5px; padding:5px 7px; max-width:62%; }
+html.embed #ballLegend .bl-row { display:none; }

@@ -65,21 +65,26 @@
     <main id="swingMain">
     <section class="card std3d-card" id="std3dCard">
       <div class="card-head">
-        <h2>표준 3D 7종 <span class="pill synth">서브 v4.3 · 스윙 6종 v2.4.1</span></h2>
+        <h2>표준 3D 9종 <span class="pill synth">서브 v4.3 · 스윙 6종 v2.4.1 · 슬라이스 2종 v1.0</span></h2>
       </div>
-      <p class="note">실측 광학 모캡(Tennis-MoCap, CC BY-SA 3.0 · 100Hz) 7종 3D 뷰어 — 서브 v4.3(준비 → 토스 → 트로피 → 드롭 → 임팩트 → 마무리) + 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.4(스플릿스텝 → 테이크백 → … → 마무리) · C² 연속 스플라인 · 180° 셔터 모션블러 · 0.15×/0.25×/0.5×/1.0× 배속 · 4~5단계 점프 · 측면 0°/대각 45°/정면 90°/후면 180° + 360° 회전 · 라켓 6DoF.</p>
-      <button type="button" class="primary std3d-open-btn" id="std3dOpenBtn">7종 3D 표준 뷰어 열기 ▶</button>
-      <p class="tiny">내 영상 없이도 서브와 6개 스윙 표준 동작을 먼저 볼 수 있어요 · 서브 v4.3(441 노트 @200Hz · 2.2초) + 스윙 v2.4.1(스윙별 471 노트 @200Hz · 2.35초 · 스플릿스텝 360 ms 포함) C² 연속 스플라인.</p>
+      <p class="note">3D 표준 9종 뷰어 — 실측 광학 모캡(Tennis-MoCap, CC BY-SA 3.0 · 100Hz) 기반 7종(서브 v4.3: 준비 → 토스 → 트로피 → 드롭 → 임팩트 → 마무리 + 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.4.1: 스플릿스텝 → 테이크백 → … → 마무리) + <b>포핸드·백핸드 슬라이스 v1.0</b>(투어 프로 표준 생체역학 기반 합성 — 실제 슬라이스 모캡 없음) · <b>공 궤적(임팩트 전 청록 점선 · 임팩트 후 앰버 실선)</b> · <b>라켓 궤적 리본</b> · C² 연속 스플라인 · 180° 셔터 모션블러 · 0.15×/0.25×/0.5×/1.0× 배속 · 4~5단계 점프 · 측면 0°/대각 45°/정면 90°/후면 180° + 360° 회전 · 라켓 6DoF.</p>
+      <div class="std3d-actions">
+        <button type="button" class="primary std3d-open-btn" id="std3dOpenBtn">9종 3D 표준 뷰어 열기 ▶</button>
+        <a class="ref-yt-btn" id="refYtStd" href="#" target="_blank" rel="noopener noreferrer" hidden>📺 참고 영상 보기</a>
+      </div>
+      <p class="tiny">내 영상 없이도 9개 표준 동작을 먼저 볼 수 있어요 · 서브 v4.3(441 노트 @200Hz · 2.2초) + 스윙 v2.4.1(스윙별 471 노트 @200Hz · 2.35초 · 스플릿스텝 360 ms 포함) + 슬라이스 v1.0(같은 모캡의 몸통·발디딤·스플릿스텝 위에 오른팔·라켓을 슬라이스 키프레임으로 합성 · 471 노트 @200Hz) · 공 궤적·라켓 궤적 포함.</p>
     </section>
 
     <section class="card" id="setupCard">
       <div class="step"><span class="num">1</span><h2>어떤 스윙인가요?</h2></div>
-      <div class="strokes strokes5" id="strokeButtons" role="group" aria-label="스윙 종류 (7종)">
+      <div class="strokes strokes5" id="strokeButtons" role="group" aria-label="스윙 종류 (9종)">
         <button type="button" class="stroke-btn" data-stroke="fh" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↗</span><span>포핸드</span></button>
         <button type="button" class="stroke-btn" data-stroke="bh2" data-group="backhand" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↖</span><span>백핸드</span></button>
         <button type="button" class="stroke-btn" data-stroke="serve" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↑</span><span>서브</span></button>
         <button type="button" class="stroke-btn" data-stroke="fhv" data-group="volley" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">✋</span><span>발리</span></button>
         <button type="button" class="stroke-btn stroke-btn-smash" data-stroke="sm" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">💥</span><span>스매시</span></button>
+        <button type="button" class="stroke-btn" data-stroke="fhs" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↘</span><span>포핸드 슬라이스</span></button>
+        <button type="button" class="stroke-btn" data-stroke="bhs" aria-pressed="false"><span class="stroke-ico" aria-hidden="true">↙</span><span>백핸드 슬라이스</span></button>
       </div>
       <div class="stroke-sub" id="strokeSub" role="group" aria-label="세부 동작 선택" hidden></div>
       <div class="hand-row">
@@ -89,6 +94,7 @@
           <button type="button" data-hand="L" aria-pressed="false">왼손</button>
         </div>
         <span class="now-stroke">지금 선택: <b id="strokeNow">포핸드</b></span>
+        <a class="ref-yt-btn ref-yt-inline" id="refYtInline" href="#" target="_blank" rel="noopener noreferrer" hidden>📺 참고 영상 보기</a>
       </div>
 
       <div class="step second"><span class="num">2</span><h2>영상을 올려 주세요</h2></div>
@@ -356,6 +362,9 @@
         <p><b>3D 인체 모델</b> — Innerscene 3D Parts Library의 <i>Human base mesh with editable 53-bone rig</i>(human-base-rigged.glb, 2026). MakeHuman/MPFB 공개 도메인 신체·리그를 바탕으로 만든 모델로, <b>CC0 1.0(퍼블릭 도메인)</b>입니다. 상업적 사용·수정·재배포가 자유롭고 출처 표기 의무는 없지만 투명성을 위해 적어 둡니다.</p>
         <p><b>3D 엔진</b> — three.js r164, MIT License (Copyright © 2010-2024 three.js authors). GLTFLoader·SkeletonUtils·BufferGeometryUtils도 같은 라이선스입니다. CDN을 쓰지 않고 앱 저장소에 직접 넣어 두었습니다(첫 로드 뒤에는 브라우저 캐시에서 불러와요).</p>
         <p><b>표준 3D 7종 (서브 v4.3 + 6개 스윙 v2.4.1 · 실측 광학 모캡)</b> — 앱의 3D 표준 뷰어(<code>serve3d/</code>, 홈 샘플과 분석 › 스윙)는 <b>Tennis-MoCap</b>(jdpulgarin/Tennis-MoCap, Universidad Autónoma de Occidente · Universidad de Caldas, Pulgarin-Giraldo J.D. et al. 2017)의 OptiTrack Flex V100 적외선 광학 모캡 <b>100Hz BVH</b> 데이터를 CC0 human.glb 53본 리그로 리타게팅한 <b>7종</b> 모션입니다: 서브 v4.3(441 노트 @200Hz · C² 연속 스플라인 · 2.2초 · 라켓 6DoF · 준비 자세부터)와 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.4(스윙별 471 노트 @200Hz · C² 연속 스플라인 · 2.35초 · 스플릿스텝 360 ms부터). 라이선스는 <b>CC BY-SA 3.0</b>이며, 선수 실명은 표기하지 않았습니다. 출처: Pulgarin-Giraldo J.D., Alvarez-Meza A.M., Melo-Betancourt L.G., Ramos-Bermudez S., Castellanos-Dominguez G. <i>A Similarity Indicator for Differentiating Kinematic Performance Between Qualified Tennis Players.</i> LNCS 10125, pp. 309–317 (2017). doi:10.1007/978-3-319-52277-7_38</p>
+        <p><b>슬라이스 2종 v1.0 (포핸드·백핸드 슬라이스 · 합성 표준)</b> — 실제 슬라이스 광학 모캡은 공개돼 있지 않아, 같은 Tennis-MoCap 모캡의 몸통·발디딤·스플릿스텝 착지 위에 <b>투어 프로 표준 생체역학</b>(컨티넨탈 그립 · 어깨 위 높은 백스윙 · 하이-투-로우 컷 · 임팩트 열린 면 약 +20° · 허리 아래 낮은 임팩트 · 앞으로 길게 뻗는 피니시, 백핸드는 왼팔 카운터밸런스)을 키프레임으로 삼아 오른팔·라켓을 합성한 모션입니다. 특정 선수의 실측 동작이 아니며, 무릎 굴곡·임팩트 높이 같은 수치는 근사값입니다.</p>
+        <p><b>📺 참고 영상 보기</b> — 각 스윙 화면의 버튼은 <b>외부 사이트(YouTube · Essential Tennis)</b>로 새 탭에서 열리는 아웃링크입니다. 영상은 이 앱에 복제·임베드하지 않으며, 모든 권리는 원 저작자에게 있습니다.</p>
+        <p><b>공 궤적</b> — 3D 뷰어의 공 궤적(들어오는 공 청록 점선 · 나가는 공 앰버 실선)은 임팩트 지점과 표준 상승각·속도(탑스핀 15~25° · 슬라이스 완만 · 발리 하향 펀치 · 서브/스매시 하향)로 계산한 <b>교육용 모델 궤적</b>이며 실제 타구의 실측 궤적이 아닙니다.</p>
         <p><b>텍스처</b> — 옷감 이미지는 이 앱을 위해 AI로 새로 생성한 것이고(실존 인물·브랜드 아님), 메시의 UV에 3D 위치 기준으로 투영해 구웠습니다. 얼굴은 AI 얼굴 사진을 그대로 붙이면 UV가 맞지 않아 어긋나서, 피부색만 AI 이미지에서 가져오고 눈·눈썹·입은 중립적인 단순 형태로 직접 그렸습니다. 모든 텍스처는 앱 자체 생성물이라 별도 라이선스 제약이 없습니다.</p>
         <p><b>자세·기준값</b> — 표준 자세는 두 가지입니다. <b>실측 표준</b>(서브)은 Pexels 무료 스톡 영상을 우리 포즈 엔진(MediaPipe Pose, 3D world)으로 읽어 그 사람의 실제 관절 궤적을 그대로 쓴 것이고, <b>합성 표준</b>(포핸드·백핸드·발리)은 교재·문헌의 일반 코칭 기준값에서 계산해 만든 모델입니다. 어느 쪽도 특정 유명 선수의 데이터가 아니며, 지표 표의 '근거' 칸에 연구별 값과 연도를 적었습니다(2024 메타분석 우선, 2003 연구는 연도를 밝혀 보조로만). 실측 서브 모션은 25fps 원본 76프레임을 0.025초 간격 121프레임으로 보간해 저장했습니다(1.5).</p>
         <p><b>표준 모션 영상(우리 것)</b> — 앱의 3D 표준 모델(위 CC0 인체 모델 + 실측 서브 모션)을 중성 회색 배경 위에 그대로 렌더한 영상입니다. 글자·자막·로고가 없고, 다른 채널이나 다른 서비스의 화면·캐릭터를 쓰지 않았습니다. 참고 영상 패널의 기본 탭에서 볼 수 있습니다.</p>
@@ -848,7 +857,7 @@
           <button type="button" class="primary danger" id="myResetGo">초기화</button>
         </div>
       </div>
-      <p class="tiny" id="myVersion">SwingCheck 3.12.1 · Tennis-MoCap CC BY-SA 3.0</p>
+      <p class="tiny" id="myVersion">SwingCheck 3.13 · Tennis-MoCap CC BY-SA 3.0</p>
       <p class="tiny">모션 출처: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 인체 모델: CC0 53-bone rig · 3D 엔진: three.js r164 (MIT) · 영상·기록은 기기 밖으로 나가지 않아요 · 첫 모델 로드·카카오맵은 인터넷 필요</p>
     </section>
   </section>
@@ -861,18 +870,18 @@
   </nav>
 </div>
 
-<!-- 3.12.1: 표준 3D 7종 뷰어 (서브 v4.3 + 6개 스윙 v2.4.1 — 스플릿스텝 착지 오른팔 몸통 클리핑 수정 · 라켓면·손 위치 정밀 교정) -->
-<section id="serve3dView" class="serve3d-view" role="dialog" aria-modal="true" aria-label="표준 3D 7종 뷰어" hidden>
+<!-- 3.13: 표준 3D 9종 뷰어 (서브 v4.3 + 6개 스윙 v2.4.1 + 슬라이스 2종 v1.0 · 공 전/후 궤적 · 라켓 궤적 리본 · 참고 영상 아웃링크) -->
+<section id="serve3dView" class="serve3d-view" role="dialog" aria-modal="true" aria-label="표준 3D 9종 뷰어" hidden>
   <div class="s3d-head">
     <button type="button" id="serve3dBack" class="s3d-back" aria-label="뒤로">‹ 뒤로</button>
-    <b class="s3d-title">표준 3D 7종 <span class="s3d-ver">v3.12.1</span></b>
-    <span class="s3d-meta">서브 v4.3 · 스윙 v2.4.1 · 스플릿스텝</span>
+    <b class="s3d-title">표준 3D 9종 <span class="s3d-ver">v3.13</span></b>
+    <span class="s3d-meta">서브 v4.3 · 스윙 v2.4.1 · 슬라이스 v1.0 · 스플릿스텝</span>
   </div>
   <div class="s3d-frame-wrap">
-    <iframe id="serve3dFrame" title="표준 3D 7종 — 서브 v4.3 · 스윙 6종 v2.4.1 (Tennis-MoCap 100Hz 뷰어)" loading="lazy"></iframe>
+    <iframe id="serve3dFrame" title="표준 3D 9종 — 서브 v4.3 · 스윙 6종 v2.4.1 · 슬라이스 2종 v1.0 (Tennis-MoCap 100Hz 뷰어)" loading="lazy"></iframe>
   </div>
   <div class="s3d-foot">
-    <p class="s3d-credit" id="serve3dCredit">모션: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.3 + 스윙 6종 v2.4.1(스플릿스텝) · 인체: CC0 53-bone rig · three.js r164 · 첫 로드 시 인터넷 필요</p>
+    <p class="s3d-credit" id="serve3dCredit">모션: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.3 + 스윙 6종 v2.4.1(스플릿스텝) + 슬라이스 2종 v1.0(투어 프로 표준 생체역학 기반 합성 · 실제 슬라이스 모캡 없음) · 공 전/후 궤적 · 인체: CC0 53-bone rig · three.js r164 · 첫 로드 시 인터넷 필요</p>
     <button type="button" class="primary s3d-cta" id="serve3dCta">내 영상으로 똑같이 해 보기</button>
   </div>
 </section>

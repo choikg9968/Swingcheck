@@ -109,6 +109,7 @@ function syncStrokeUI() {
   }
   const now = $("strokeNow");
   if (now) now.textContent = (STANDARD[state.stroke] || {}).label || "";
+  if (typeof syncYtLinks === "function") syncYtLinks();
 }
 function syncHandUI() {
   document.querySelectorAll("#handSeg button").forEach(b => {
@@ -592,6 +593,29 @@ function setRefTab(which) {
   const stdV = $("stdVideo"), refV = $("refVideo");
   if (stdV) { try { isStd ? stdV.load() : stdV.pause(); } catch (e) { /* ignore */ } }
   if (refV) { try { isStd ? refV.pause() : refV.load(); } catch (e) { /* ignore */ } }
+}
+// ── 3.13: 스윙별 참고 영상 아웃링크(YouTube · Essential Tennis) — 영상은 앱에 복제·임베드하지 않는다 ──
+const REF_YT = {
+  serve: { url: "https://www.youtube.com/watch?v=mKXtVQnqhB4", title: "페더러 서브 슬로모션 · https://www.youtube.com/watch?v=mKXtVQnqhB4 · https://www.youtube.com/watch?v=HV-kblzEnak" },
+  fh: { url: "https://www.youtube.com/watch?v=EFY460oquXw", title: "페더러 포핸드 슬로모션 · https://www.youtube.com/watch?v=ganuXlG2MBU · https://www.youtube.com/watch?v=lXJGRz1nep8" },
+  bh2: { url: "https://www.youtube.com/watch?v=6WyMFz4ynl4", title: "조코비치 투핸드 백 · https://www.youtube.com/watch?v=AJxDQ9Zs8pM" },
+  bh1: { url: "https://www.youtube.com/watch?v=5_SnJPl4cz4", title: "원핸드 백 정면·측면·후면 · https://www.youtube.com/watch?v=MTP99IHemNA" },
+  fhv: { url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/", title: "Essential Tennis — 페더러 발리 슬로모션 · https://www.youtube.com/watch?v=5hVzOCpLNec" },
+  bhv: { url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/", title: "Essential Tennis — 페더러 발리 슬로모션 · https://www.youtube.com/watch?v=5hVzOCpLNec" },
+  sm: { url: "https://www.essentialtennis.com/roger-federer-overhead-full-slow-motion/", title: "Essential Tennis — 페더러 오버헤드 슬로모션 · https://www.youtube.com/watch?v=tEqL6hvXNXY" },
+  fhs: { url: "https://www.youtube.com/watch?v=lXJGRz1nep8", title: "페더러 포핸드 슬라이스 (TennisUnleashed 11:08) · https://www.youtube.com/watch?v=GsHLxNBaakU · https://www.youtube.com/watch?v=ganuXlG2MBU" },
+  bhs: { url: "https://www.youtube.com/watch?v=a8duoNtR6RU", title: "페더러 백핸드 슬라이스 (Love Tennis 4:55) · https://www.youtube.com/watch?v=-CXrTTip_Bw · https://www.youtube.com/watch?v=lXJGRz1nep8" }
+};
+function syncYtLinks() {
+  const r = REF_YT[state.stroke];
+  ["refYtStd", "refYtInline"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    if (!r) { el.hidden = true; el.removeAttribute("href"); return; }
+    el.hidden = false; el.href = r.url; el.title = r.title;
+    el.target = "_blank"; el.rel = "noopener noreferrer";
+    el.textContent = "📺 참고 영상 보기";
+  });
 }
 function syncRefVideo() {
   const card = $("refCard"), video = $("refVideo"), stdVideo = $("stdVideo");

@@ -46,6 +46,7 @@ const state = {
   frame: 0, playing: false, speed: 0.15,
   az: PRESETS.side.az * D2R, el: 0.10, zoom: 1.0, panX: 0, panY: 0,
   preset: "side", dirty: true, clean: false,
+  trajWide: false, trajWideK: 7.4, trajWideX: 5.4,   // 3.13: 공 궤적 전체 보기(넓은 시점)
   shutter: true, shutterInfo: null,
   slowmo: false,                     // v3.8: 0.08× 임팩트 슬로모션 토글 (drop → contact 구간에서만 0.08× 로 부드럽게 감속)
   mirror: false, alignCfg: null,     // 3.3: 겹쳐 보기 좌우 반전 · 자동 정렬 설정
@@ -54,7 +55,7 @@ const state = {
   camTarget: new THREE.Vector3(0, 0.6, 0), camDist: 12, lock: null,
 };
 let motion = null, rig = null, bodyMat = null, groundY = FLOOR_Y;
-let courtGroup = null, shadowMesh = null, racket = null, ball = null, ribbons = [], tossTube = null, launchTube = null;
+let courtGroup = null, shadowMesh = null, racket = null, ball = null, ribbons = [], tossTube = null, launchTube = null, bounceRing = null;
 let gltfAsset = null;
 let strokeCache = {}, strokePromises = {}, currentStroke = null;
 const kickerTextEl = document.getElementById("kickerText");
@@ -619,9 +620,11 @@ function fitCamera() {
     camera.updateMatrixWorld(true);
     return;
   }
-  const dZ = (p.d * CAM_MARGIN) / state.zoom;                // v3.11: +9% 거리 여유 (standalone 기본 프리셋)
+  const wideK = state.trajWide ? state.trajWideK : 1;       // 3.13: 공 궤적 전체 보기 — 시야를 넓히고 궤적 쪽(+X)으로 목표를 민다
+  const dZ = (p.d * CAM_MARGIN * wideK) / state.zoom;        // v3.11: +9% 거리 여유 (standalone 기본 프리셋)
   const halfH = dZ * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
   const tFinal = p.target.clone().addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
+  if (state.trajWide) { tFinal.x += state.trajWideX; tFinal.y += 0.35; }
   // v3.11: 0..N 을 가로지르는 ±3°(총 6°) 오빗 — standalone 재생 중이고 정렬·lock 이 없을 때만
   const orbitDeg = orbitActive() ? ORBIT_SWEEP_DEG * (Math.max(0, Math.min(1, f / motion.N)) - 0.5) : 0;
   const azO = az + orbitDeg * D2R;
@@ -1269,16 +1272,21 @@ function renderSceneAt(f, ui) {
   }
 
   const T_C = motion.meta.stages.contact / motion.fps;
-  if (tossTube) {
-    const fade = Math.max(0, Math.min(1, (T_C + 0.14 - t) / 0.14));
-    tossTube.material.uniforms.uOpacity.value = 0.30 * fade;
-    tossTube.visible = fade > 0.02;
+  if (tossTube) {                                   // 3.13: 들어오는 공 궤적 — 시작부터 보이고, 임팩트 후에도 옅게 남아 전/후를 함께 본다
+    const isToss = currentStroke === "serve" && !(motion.inLine && motion.inLine.length);
+    const base = isToss ? 0.55 : 0.95;
+    const fadeIn = Math.max(0, Math.min(1, t / 0.08));
+    const fadeOut = Math.max(0.40, 1 - Math.max(0, t - T_C - 0.35) * 0.45);
+    tossTube.material.uniforms.uOpacity.value = base * fadeIn * fadeOut;
+    if (tossTube.material.uniforms.uShift) tossTube.material.uniforms.uShift.value = (t + motion.duration * 0.0) * 1.35;
+    tossTube.visible = fadeIn * fadeOut > 0.02;
   }
-  if (launchTube) {
-    const fi = Math.max(0, Math.min(1, (t - T_C) / 0.07));
-    launchTube.material.opacity = 0.55 * fi;
+  if (launchTube) {                                 // 3.13: 나가는 공 궤적 — 임팩트 직후부터 끝까지
+    const fi = Math.max(0, Math.min(1, (t - T_C) / 0.06));
+    launchTube.material.opacity = 0.95 * fi;
     launchTube.visible = fi > 0.02;
   }
+  if (bounceRing) bounceRing.visible = !!(motion.bouncePoint && t >= motion.bouncePoint.t - 0.01);
 
   const bp = fr.ball;
   ball.position.set(bp[0], bp[1], bp[2]);
@@ -1329,6 +1337,28 @@ function renderSceneAt(f, ui) {
       ribbons[1].update(samples, camPosTmp, speeds, impactBoost);
     } else { ribbons[0].hide(); ribbons[1].hide(); }
   } else { ribbons[0].hide(); ribbons[1].hide(); state.ribbonClamp = null; }
+
+  // 3.13: 라켓 궤적 전체 경로 리본 — 테이크백 → 드롭 → 임팩트(가속 구간 강조) → 피니시까지 한 줄로 보여준다
+  if (ribbons[2] && motion && motion.knots) {
+    const Sx = motion.meta.stages || {};
+    const fTk = (Sx.takeback !== undefined ? Sx.takeback : 0) - 80;
+    const fFin = (Sx.finish !== undefined ? Sx.finish : motion.N) + 220;
+    const loF = Math.max(0, fTk), hiF = Math.min(motion.N, Math.min(f, fFin));
+    if (f >= loF + 30 && hiF > loF + 30) {
+      const HK2 = (currentStroke === "serve" && motion.viewHeadAtKnot) ? motion.viewHeadAtKnot : motion.headAtKnot;
+      const SK2 = (currentStroke === "serve" && motion.viewSpeedAtKnot) ? motion.viewSpeedAtKnot : motion.speedAtKnot;
+      const smp = [], spd = [];
+      const kFrom = Math.max(0, Math.ceil(loF / 5)), kTo = Math.min(motion.knots - 1, Math.floor(hiF / 5));
+      for (let k = kFrom; k <= kTo; k += 2) {
+        const o = k * 3;
+        smp.push(new THREE.Vector3(HK2[o], HK2[o + 1], HK2[o + 2]));
+        spd.push(ribbonSpeedNorm(SK2[k], k * 5));
+      }
+      const hl2 = (currentStroke === "serve" && motion.viewHeadAt) ? motion.viewHeadAt(hiF) : motion.headAt(hiF);
+      smp.push(new THREE.Vector3(hl2[0], hl2[1], hl2[2])); spd.push(spd.length ? spd[spd.length - 1] : 0.5);
+      if (smp.length >= 2) ribbons[2].update(smp, camPosTmp, spd, impactBoost * 0.7); else ribbons[2].hide();
+    } else ribbons[2].hide();
+  }
 
   if (ui) {
     updateStageUI(stageIndexForFrame(f));
@@ -2005,40 +2035,91 @@ function buildStrokeBar() {
   }
 }
 
+function refStrokeDef() {
+  return STROKES.find(x => x.id === currentStroke) || null;
+}
+function updateRefLink() {
+  const el = document.getElementById("refVideoLink");
+  if (!el) return;
+  const def = refStrokeDef();
+  const refs = (def && def.refs) || [];
+  if (!refs.length) { el.hidden = true; el.removeAttribute("href"); return; }
+  el.hidden = false;
+  el.href = refs[0].url;
+  el.target = "_blank"; el.rel = "noopener noreferrer";
+  el.textContent = "📺 참고 영상 보기";
+  el.title = refs.map(r => r.label + " — " + r.url).join("\n");
+  el.dataset.refs = refs.map(r => r.url).join(" ");
+}
+
 function updateKicker() {
   const mt = motion.meta, src = mt.source || {};
-  const ver = currentStroke === "serve" ? "v4.3" : "v2.4";
-  document.title = `${mt.ko} — 3D 표준 7종 뷰어 · C² 연속 스플라인 · 180° 셔터 모션블러`;
+  const isSlice = currentStroke === "fhs" || currentStroke === "bhs";
+  const ver = currentStroke === "serve" ? "v4.3" : (isSlice ? "v1.0" : "v2.4.1");
+  document.title = `${mt.ko} — 3D 표준 9종 뷰어 · C² 연속 스플라인 · 180° 셔터 모션블러`;
   if (kickerTextEl) kickerTextEl.textContent = `${mt.ko} · ${ver} · ${src.short || "Tennis-MoCap OptiTrack 100Hz · CC BY-SA 3.0"} · C² CONTINUOUS · 180° SHUTTER`;
+  updateRefLink();
+  updateBallLegend();
+}
+
+// ── 3.13: 공 궤적 범례(들어오는 공/나가는 공/라켓 궤적) ──
+const BALL_KIND_KO = { topspin: "탑스핀", slice: "슬라이스(백스핀)", volley: "발리(펀치)", smash: "스매시", serve: "서브" };
+function updateBallLegend() {
+  const box = document.getElementById("ballLegend");
+  if (!box || !motion) return;
+  const bp = motion.ballPath;
+  box.hidden = false;
+  const eIn = document.getElementById("blIn"), eOut = document.getElementById("blOut");
+  if (eIn) eIn.textContent = currentStroke === "serve" ? "토스 상승 → 낙하" : (bp && bp.entryDeg != null ? `바운드 후 상승 진입 ${bp.entryDeg}°` : "임팩트 전");
+  if (eOut) eOut.textContent = bp && bp.launchDeg != null ? `${BALL_KIND_KO[bp.kind] || ""} ${bp.launchDeg > 0 ? "+" : ""}${bp.launchDeg}° · ${bp.speedOut} m/s` : "임팩트 후";
 }
 
 function buildGuideTubes() {
-  if (tossTube) { scene.remove(tossTube); tossTube.geometry.dispose(); tossTube = null; }
-  if (launchTube) { scene.remove(launchTube); launchTube.geometry.dispose(); launchTube = null; }
+  if (tossTube) { scene.remove(tossTube); tossTube.geometry.dispose(); tossTube.material.dispose(); tossTube = null; }
+  if (launchTube) { scene.remove(launchTube); launchTube.geometry.dispose(); launchTube.material.dispose(); launchTube = null; }
+  if (bounceRing) { scene.remove(bounceRing); bounceRing.geometry.dispose(); bounceRing.material.dispose(); bounceRing = null; }
   const inLine = motion.inLine || motion.tossLine || [];
   const outLine = motion.outLine || motion.launchLine || [];
+  const bp = motion.ballPath || null;
+  const isTossIn = currentStroke === "serve" && !(motion.inLine && motion.inLine.length);
   if (inLine.length >= 2) {
     const curve = new THREE.CatmullRomCurve3(inLine.map(q => new THREE.Vector3(q.x, q.y, q.z)));
-    const tossMat = new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Color(LIME) }, uOpacity: { value: 0.30 } },
+    // 3.13: 들어오는 공(임팩트 전) — 청록(#38bdf8) 점선(대시) · 진행 방향으로 흐르는 대시
+    const inMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0x38bdf8) }, uOpacity: { value: 0.0 }, uDashes: { value: isTossIn ? 0 : 30 }, uShift: { value: 0 } },
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
-      vertexShader: `varying float vScreenY; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vec4 cp = projectionMatrix * viewMatrix * wp; gl_Position = cp; vScreenY = cp.y / cp.w * 0.5 + 0.5; }`,
-      fragmentShader: `uniform vec3 uColor; uniform float uOpacity; varying float vScreenY; void main(){ float fade = 1.0 - smoothstep(0.82, 0.99, vScreenY); gl_FragColor = vec4(uColor * uOpacity * fade, 1.0); }`
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 uColor; uniform float uOpacity; uniform float uDashes; uniform float uShift; varying vec2 vUv;
+        void main(){ float dash = uDashes > 0.5 ? step(0.46, fract(vUv.x * uDashes - uShift)) : 1.0;
+          float a = uOpacity * (0.30 + 0.70 * dash); gl_FragColor = vec4(uColor * a, 1.0); }`
     });
-    tossTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 64, 0.011, 6, false), tossMat);
+    tossTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 96, isTossIn ? 0.011 : 0.015, 6, false), inMat);
     tossTube.frustumCulled = false;
     scene.add(tossTube);
   }
   if (outLine.length >= 2) {
     const lcurve = new THREE.CatmullRomCurve3(outLine.map(q => new THREE.Vector3(q.x, q.y, q.z)));
+    // 3.13: 나가는 공(임팩트 후) — 앰버(#ffb020) 실선
     launchTube = new THREE.Mesh(
-      new THREE.TubeGeometry(lcurve, 32, 0.009, 6, false),
-      new THREE.MeshBasicMaterial({ color: LIME, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+      new THREE.TubeGeometry(lcurve, 120, 0.013, 6, false),
+      new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
     );
     launchTube.frustumCulled = false;
     launchTube.visible = false;
     scene.add(launchTube);
   }
+  if (motion.bouncePoint && motion.bouncePoint.pos) {
+    const bpt = motion.bouncePoint.pos;
+    bounceRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.11, 0.19, 28),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, toneMapped: false })
+    );
+    bounceRing.rotation.x = -Math.PI / 2;
+    bounceRing.position.set(bpt[0], groundY + 0.008, bpt[2]);
+    bounceRing.visible = false;
+    scene.add(bounceRing);
+  }
+  updateBallLegend();
 }
 
 async function switchStroke(id) {
@@ -2103,6 +2184,7 @@ async function init() {
   ribbons = [
     new Ribbon(scene, 64, 0.15, 0.30),
     new Ribbon(scene, 64, 0.052, 0.98),
+    new Ribbon(scene, 96, 0.020, 0.44),      // 3.13: 라켓 궤적 전체 경로(테이크백→드롭→임팩트→피니시) 옅은 리본
   ];
 
   buildStrokeBar();
@@ -2148,7 +2230,15 @@ function bindEvents() {
 
   Array.from(anglesEl.children).forEach(btn => {
     btn.addEventListener("click", () => {
+      if (btn.id === "trajWideBtn") {                    // 3.13: 공 궤적 전체 보기 토글
+        state.trajWide = !state.trajWide;
+        btn.classList.toggle("on", state.trajWide);
+        btn.setAttribute("aria-pressed", state.trajWide ? "true" : "false");
+        fitCamera(); renderNow();
+        return;
+      }
       const key = btn.dataset.preset;
+      if (!key || !PRESETS[key]) return;
       state.az = PRESETS[key].az * D2R;
       state.el = 0.10;
       state.zoom = 1; state.panX = 0; state.panY = 0;
@@ -2357,6 +2447,21 @@ window.__pro = {
     state.az = azDeg * D2R; if (el !== undefined) state.el = el;
     clearPresetActive(); fitCamera(); renderNow(); return true;
   },
+  setTrajWide(on, zoomK, shiftX) {
+    state.trajWide = !!on;
+    if (zoomK !== undefined) state.trajWideK = zoomK;
+    if (shiftX !== undefined) state.trajWideX = shiftX;
+    const b = document.getElementById("trajWideBtn");
+    if (b) { b.classList.toggle("on", state.trajWide); b.setAttribute("aria-pressed", state.trajWide ? "true" : "false"); }
+    fitCamera(); renderNow(); return state.trajWide;
+  },
+  ballPath() {
+    if (!motion) return null;
+    const bp = motion.ballPath || null;
+    return bp ? { ...bp, bounce: motion.bouncePoint ? { t: +motion.bouncePoint.t.toFixed(3), pos: motion.bouncePoint.pos.map(v => +v.toFixed(4)) } : null,
+      bounceYawOk: true, legend: (document.getElementById("ballLegend") || {}).textContent || null } : null;
+  },
+  refVideo() { const el = document.getElementById("refVideoLink"); return el && !el.hidden ? { href: el.getAttribute("href"), target: el.getAttribute("target"), rel: el.getAttribute("rel"), text: el.textContent, title: el.title } : null; },
   focus(p, dist, azDeg, el) {
     if (azDeg !== undefined) state.az = azDeg * D2R;
     if (el !== undefined) state.el = el;
@@ -2864,6 +2969,7 @@ window.__pro = {
       calls: svgCall.childElementCount, rings: svgRings.childElementCount, lines: svgLines.childElementCount,
       racketVisible: racket ? racket.visible : false, ballVisible: ball ? ball.visible : false,
       tossTube: tossTube ? [tossTube.visible, +tossTube.material.uniforms.uOpacity.value.toFixed(3)] : null, launchTube: launchTube ? [launchTube.visible, +launchTube.material.opacity.toFixed(3)] : null,
+      bounceRing: bounceRing ? [bounceRing.visible, +bounceRing.material.opacity.toFixed(2)] : null, trajWide: !!state.trajWide, ballPathKind: motion.ballPath ? motion.ballPath.kind : null,
       racketHead: fr ? fr.racket.head.map(v => +v.toFixed(4)) : null,
       racketShaft: fr ? fr.shaft.toArray().map(v => +v.toFixed(4)) : null,
       racketNormal: fr ? fr.face.toArray().map(v => +v.toFixed(4)) : null,
@@ -2876,7 +2982,7 @@ window.__pro = {
   ribbonInfo() {
     const cf = (motion.meta.stages && motion.meta.stages.contact !== undefined) ? motion.meta.stages.contact : motion.meta.contactFrame;
     const pack = (r) => r ? { visible: r.mesh.visible, ...(r.last || {}) } : null;
-    return { contactFrame: cf, windowMs: 30, frame: state.frame, boost: +(state.impactBoost || 0).toFixed(3), halo: pack(ribbons[0]), core: pack(ribbons[1]),
+    return { contactFrame: cf, windowMs: 30, frame: state.frame, boost: +(state.impactBoost || 0).toFixed(3), halo: pack(ribbons[0]), core: pack(ribbons[1]), full: ribbons[2] ? pack(ribbons[2]) : null,
       burstClamp: state.ribbonClamp ? { ...state.ribbonClamp } : null, burst: { ...RIBBON_BURST } };
   },
   // v3.8: 슬로모션 배수 스냅샷(현재 프레임 · 구간 [drop .. contact] · 램프 ±30 ms)

@@ -196,7 +196,7 @@ export const STANDARD = {
 // 3.2: 7종 1:1 스윙 선택 — 판정 키도 7종 id(서브 v4.2 · 스윙 v2.3과 같은 id)를 쓴다.
 //  · fh = 포핸드 · bh2/bh1 = 투핸드/원핸드 백(백핸드 교재 기준) · serve = 서브 ·
 //    fhv/bhv = 포핸드/백핸드 발리(발리 교재 기준) · sm = 스매시(3.4: 스매시 전용 스펙·라벨 — '트로피 자세' 라벨 제거)
-export const STROKE_BASE = { fh: "forehand", bh2: "backhand", bh1: "backhand", serve: "serve", fhv: "volley", bhv: "volley", sm: "smash" };
+export const STROKE_BASE = { fh: "forehand", bh2: "backhand", bh1: "backhand", serve: "serve", fhv: "volley", bhv: "volley", sm: "smash", fhs: "forehand", bhs: "backhand" };
 STANDARD.fh = { label: "포핸드", base: "forehand", specs: STANDARD.forehand.specs };
 STANDARD.bh2 = { label: "투핸드 백", base: "backhand", specs: STANDARD.backhand.specs };
 STANDARD.bh1 = { label: "원핸드 백", base: "backhand", specs: STANDARD.backhand.specs };
@@ -220,6 +220,10 @@ STANDARD.smash = {
   ]
 };
 STANDARD.sm = { label: "스매시", base: "smash", specs: STANDARD.smash.specs };
+// 3.13: 슬라이스 2종 — 3D 표준(합성)은 따로 있고, 점수 기준·단계 이름은 포핸드/백핸드 가족을 그대로 쓴다.
+//   실제 슬라이스 모캡이 없는 합성 표준이라 지표 한계는 뷰어의 크레딧·정보 문구에 명시한다.
+STANDARD.fhs = { label: "포핸드 슬라이스", base: "forehand", specs: STANDARD.forehand.specs, slice: true, synthetic: true };
+STANDARD.bhs = { label: "백핸드 슬라이스", base: "backhand", specs: STANDARD.backhand.specs, slice: true, synthetic: true };
 
 export function specOf(stroke, key) {
   const s = STANDARD[stroke]; if (!s) return null;

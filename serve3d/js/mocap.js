@@ -425,6 +425,47 @@ export function buildSplineMotion(meta, buf) {
     speedNorm = Math.max(10, ((meta.measured && meta.measured.peak && meta.measured.peak.speed100) || 20) * 1.25);
   }
 
+  // ── 3.13: 공 궤적(임팩트 전·후) — meta.ball.path 가 있으면 9종 전부 이것을 쓴다 ──
+  //   path.in / path.out: [[t_rel_s, x, y, z], ...] (임팩트 기준 상대시간 · rig 단위) · bounce: [t_rel, x, y, z]
+  let bouncePt = null, ballPathInfo = null;
+  if (meta.ball && meta.ball.path && Array.isArray(meta.ball.path.out)) {
+    const bp = meta.ball.path;
+    const tC = S.contact / FPS;
+    const mkSampler = (arr) => {
+      if (!arr || arr.length < 2) return null;
+      const ts = arr.map(q => q[0]);
+      const at = (t) => {
+        if (t < ts[0] || t > ts[ts.length - 1]) return null;
+        let lo = 0, hi = ts.length - 1;
+        while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ts[mid] <= t) lo = mid; else hi = mid; }
+        const u = (t - ts[lo]) / ((ts[hi] - ts[lo]) || 1e-9);
+        return [arr[lo][1] + (arr[hi][1] - arr[lo][1]) * u, arr[lo][2] + (arr[hi][2] - arr[lo][2]) * u, arr[lo][3] + (arr[hi][3] - arr[lo][3]) * u];
+      };
+      return { at, t0: ts[0], t1: ts[ts.length - 1], first: arr[0].slice(1), last: arr[arr.length - 1].slice(1) };
+    };
+    const sIn = mkSampler(bp.in), sOut = mkSampler(bp.out);
+    const baseAt = ballAt;
+    ballAt = function (t) {
+      const tau = t - tC;
+      if (tau < 0 && sIn) {
+        const p = sIn.at(tau);
+        if (p) return { pos: p, visible: true };
+        return { pos: tau < sIn.t0 ? sIn.first : sIn.last, visible: false };
+      }
+      if (tau > 0 && sOut) {
+        const p = sOut.at(tau);
+        if (p) return { pos: p, visible: true };
+        return { pos: sOut.last, visible: false };
+      }
+      return baseAt(t);
+    };
+    if (sIn) inLine = bp.in.map(q => ({ x: q[1], y: q[2], z: q[3] }));
+    if (sOut) outLine = bp.out.map(q => ({ x: q[1], y: q[2], z: q[3] }));
+    if (bp.bounce && bp.bounce.length === 4) bouncePt = { t: bp.bounce[0] + tC, pos: [bp.bounce[1], bp.bounce[2], bp.bounce[3]] };
+    ballPathInfo = { kind: bp.kind || "", launchDeg: bp.launchDeg, entryDeg: bp.entryDeg, speedOut: bp.speedOut, speedIn: bp.speedIn,
+      landing: bp.landing || null, netClearM: bp.netClearM, bounceT: bp.bounce ? bp.bounce[0] + tC : null, nIn: bp.in ? bp.in.length : 0, nOut: bp.out ? bp.out.length : 0 };
+  }
+
   const motion = {
     fps: FPS, N, duration: meta.duration, meta, stagesRel: S,
     knots: K, knotFps: KFPS, knotStepMs: 1000 / KFPS, order: 3, continuous: true,
@@ -433,6 +474,8 @@ export function buildSplineMotion(meta, buf) {
     inLine, outLine, tossLine, launchLine,
     speedNorm,
     ballAt,
+    bouncePoint: bouncePt,
+    ballPath: ballPathInfo,
     sampleAtTime,
     evalPack, evalChannel,
     sampleFrame(f) { return sampleAtTime(Math.max(0, Math.min(N, f)) / FPS); },
