@@ -3,7 +3,7 @@
 // 자연 3차 스플라인(C²)을 렌더 루프에서 임의 실수 t로 라이브 평가(0.01ms = 100kHz 가상 격자) · 0.4MB/스윙 · 180° 셔터 모션블러
 //  · 상단 스윙 전환 바(한 페이지 · 전환 즉시) · 4단계(READY → TAKEBACK/TURN → CONTACT → FINISH) · 분리된 네온 레드 라켓(#ff2d55) · 네온 라임 공(#ccff00)
 import * as THREE from "../../vendor/three.module.js";
-import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, racketArmAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
+import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyLeftHand, applyLeftCurl, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, racketArmAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
 import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
 
@@ -46,7 +46,8 @@ const state = {
   frame: 0, playing: false, speed: 0.15,
   az: PRESETS.side.az * D2R, el: 0.10, zoom: 1.0, panX: 0, panY: 0,
   preset: "side", dirty: true, clean: false,
-  trajWide: false, trajWideK: 7.4, trajWideX: 5.4,   // 3.13: 공 궤적 전체 보기(넓은 시점)
+  trajWide: false, trajWideK: 1, trajWideX: 0, focus: false,   // 3.13.1
+  trajWideX0: 0,   // 3.13.1: 공 궤적 전체 보기 — 자동 fit (setTrajWide(on, zoomK, shiftX) 로 수동 배수 가능)
   shutter: true, shutterInfo: null,
   slowmo: false,                     // v3.8: 0.08× 임팩트 슬로모션 토글 (drop → contact 구간에서만 0.08× 로 부드럽게 감속)
   mirror: false, alignCfg: null,     // 3.3: 겹쳐 보기 좌우 반전 · 자동 정렬 설정
@@ -455,7 +456,7 @@ function buildFitPoints() {
 
 function safeRect() {
   const W = state.size.w, H = state.size.h;
-  if (state.clean) return { l: 10, t: 10, r: W - 10, b: H - 10 };
+  if (state.clean || state.focus) return { l: 10, t: 10, r: W - 10, b: H - 10 };
   const hud = hudEl.getBoundingClientRect(), dock = dockEl.getBoundingClientRect(), ang = anglesEl.getBoundingClientRect();
   let l = 10, t = 10, r = W - 10, b = H - 10;
   if (W >= 640) {
@@ -473,6 +474,71 @@ function safeRect() {
 }
 
 // 목표 콘텐츠 박스: safe 안에서 세로 = TARGET_FILL*H(단 safe 높이의 98.5% 이내), 가로 = safe 폭
+// ── 3.13.1: 궤적넓게 자동 맞춤 — 선수 전 프레임 + 공 궤적(전·후·토스·런치) + 라켓 헤드 궤적 전체가 화면에 꽉 차게 ──
+const _wideFit = { ptsFor: null, pts: null, key: null, target: new THREE.Vector3(), d: 12 };
+function wideFitPoints() {
+  if (_wideFit.ptsFor === motion && _wideFit.pts) return _wideFit.pts;
+  const pts = [];
+  if (fit.frames) for (const arr of fit.frames) for (const p of arr) pts.push(p);
+  // 선수 중심(공 궤적은 가까운 구간만 — 8~17m 먼 선분까지 넣으면 선수가 수 px 로 줄어든다)
+  const pc = new THREE.Vector3(0, 0, 0), n0 = fit.frames ? fit.frames.length : 1;
+  if (fit.frames) for (const arr of fit.frames) { const q = arr[Math.min(6, arr.length - 1)]; pc.x += q.x; pc.y += q.y; pc.z += q.z; }
+  pc.multiplyScalar(1 / Math.max(1, n0));
+  const near = (x, z) => Math.hypot(x - pc.x, z - pc.z) <= 3.4;
+  const st = Math.max(1, Math.round(motion.N / 180));
+  for (let f = 0; f <= motion.N; f += st) {
+    const fr = motion.frames[f]; if (!fr) continue;
+    const h = fr.racket && fr.racket.head;
+    if (h) pts.push(new THREE.Vector3(h[0], h[1], h[2]));
+    const b = fr.ballHeld || fr.ball;
+    if (b && near(b[0], b[2])) pts.push(new THREE.Vector3(b[0], b[1], b[2]));
+  }
+  for (const arr of [motion.inLine, motion.outLine, motion.tossLine, motion.launchLine]) {
+    if (!arr) continue;
+    for (const q of arr) if (q && isFinite(q.x) && near(q.x, q.z)) pts.push(new THREE.Vector3(q.x, q.y, q.z));
+  }
+  _wideFit.ptsFor = motion; _wideFit.pts = pts;
+  return pts;
+}
+function solveWideFit(az, el, w, h, box) {
+  const key = [currentStroke, az.toFixed(4), el.toFixed(4), w, h, box.l | 0, box.t | 0, box.r | 0, box.b | 0].join("|");
+  if (_wideFit.key === key) return _wideFit;
+  const pts = wideFitPoints();
+  let mnx = 1e9, mxx = -1e9, mny = 1e9, mxy = -1e9, mnz = 1e9, mxz = -1e9;
+  for (const p of pts) { if (p.x < mnx) mnx = p.x; if (p.x > mxx) mxx = p.x; if (p.y < mny) mny = p.y; if (p.y > mxy) mxy = p.y; if (p.z < mnz) mnz = p.z; if (p.z > mxz) mxz = p.z; }
+  const target = new THREE.Vector3((mnx + mxx) / 2, (mny + mxy) / 2, (mnz + mxz) / 2);
+  const camDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+  const right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az));
+  const upV = new THREE.Vector3().crossVectors(right, camDir.clone().negate()).normalize();
+  const nx0 = (box.l / w) * 2 - 1, nx1 = (box.r / w) * 2 - 1;
+  const ny0 = 1 - (box.b / h) * 2, ny1 = 1 - (box.t / h) * 2;
+  const fx = Math.max(0.05, (nx1 - nx0) / 2), fy = Math.max(0.05, (ny1 - ny0) / 2);
+  const fovT = Math.tan(camera.fov * D2R / 2);
+  let d = 12, x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+  for (let outer = 0; outer < 4; outer++) {
+    for (let it = 0; it < 14; it++) {
+      camera.position.copy(target).addScaledVector(camDir, d);
+      camera.lookAt(target); camera.updateMatrixWorld(true);
+      x0 = 1e9; x1 = -1e9; y0 = 1e9; y1 = -1e9;
+      for (const p of pts) {
+        _v.copy(p).project(camera);
+        if (_v.x < x0) x0 = _v.x; if (_v.x > x1) x1 = _v.x;
+        if (_v.y < y0) y0 = _v.y; if (_v.y > y1) y1 = _v.y;
+      }
+      const scx = (x1 - x0) / (2 * fx), scy = (y1 - y0) / (2 * fy);
+      const s = Math.max(scx, scy);
+      if (Math.abs(s - 1) < 0.008) break;
+      d = Math.max(0.5, d * Math.min(2, Math.max(0.5, s)));
+    }
+    const halfH = d * fovT, halfW = halfH * camera.aspect;
+    const dx = ((x0 + x1) / 2) - ((nx0 + nx1) / 2), dy = ((y0 + y1) / 2) - ((ny0 + ny1) / 2);
+    if (Math.abs(dx) < 0.02 && Math.abs(dy) < 0.02) break;
+    target.addScaledVector(right, dx * halfW * 0.85).addScaledVector(upV, dy * halfH * 0.85);
+  }
+  _wideFit.key = key; _wideFit.target.copy(target); _wideFit.d = d;
+  return _wideFit;
+}
+
 function fitBox() {
   const safe = safeRect(); const H = state.size.h;
   const safeH = safe.b - safe.t;
@@ -575,7 +641,12 @@ function fitCamera() {
   }
   const f = Math.max(0, Math.min(motion.N, state.frame));      // v4.1: continuous virtual frame — no integer rounding
   let p;
-  if (state.fastFit) {
+  // 3.13.1: 궤적넓게 — 선수+공 궤적+라켓 헤드 궤적 전체를 화면에 꽉 채우는 자동 fit (az/el/화면 크기별 캐시)
+  if (state.trajWide && !state.alignCfg) {
+    const boxW = fitBox();
+    const W = solveWideFit(azEff, state.el, state.size.w, state.size.h, boxW);
+    p = { target: W.target.clone(), d: W.d / (CAM_MARGIN * state.trajWideK) };
+  } else if (state.fastFit) {
     p = solveFitFrame(Math.max(0, Math.min(fit.frames.length - 1, Math.round(f / FIT_STEP))), azEff, state.el, fitBox());
   } else {
     const key = [azEff.toFixed(4), state.el.toFixed(4), state.size.w, state.size.h, state.clean ? 1 : 0].join("|");
@@ -620,11 +691,11 @@ function fitCamera() {
     camera.updateMatrixWorld(true);
     return;
   }
-  const wideK = state.trajWide ? state.trajWideK : 1;       // 3.13: 공 궤적 전체 보기 — 시야를 넓히고 궤적 쪽(+X)으로 목표를 민다
+  const wideK = 1;       // 3.13.1: auto-fit 거리는 solveWideFit 에서 직접 계산
   const dZ = (p.d * CAM_MARGIN * wideK) / state.zoom;        // v3.11: +9% 거리 여유 (standalone 기본 프리셋)
   const halfH = dZ * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
   const tFinal = p.target.clone().addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
-  if (state.trajWide) { tFinal.x += state.trajWideX; tFinal.y += 0.35; }
+  if (state.trajWide && state.trajWideX) tFinal.x += state.trajWideX;
   // v3.11: 0..N 을 가로지르는 ±3°(총 6°) 오빗 — standalone 재생 중이고 정렬·lock 이 없을 때만
   const orbitDeg = orbitActive() ? ORBIT_SWEEP_DEG * (Math.max(0, Math.min(1, f / motion.N)) - 0.5) : 0;
   const azO = az + orbitDeg * D2R;
@@ -650,6 +721,7 @@ function resize() {
   }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  layoutLegend();
   fitCamera();
   state.dirty = true;
 }
@@ -1105,41 +1177,151 @@ function srvSmoothArm(fr, t) {
   fr.shaft = sh.clone(); fr.face = nm.clone();
 }
 
-// ① READY 왼손·공 요크 고정 (f < 240 에서만)
-function srvReadyHold(fr, f) {
-  const H = SRV.hold;
-  const w = 1 - smootherstep01(H.fA, H.fB, f);
-  if (w <= 1e-4) return;
+// ═══════════════════════════════════════════════════════════════════════════
+// 3.13.1: 서브 READY(f0) → TOSS(410) 왼손 손바닥 토스 레이어 (구 v4.3 srvReadyHold 대체)
+//   · 공: 측정 토스 궤적(ballHeld) 그대로. f0 부근만 요크(목) 안착 쪽으로 4.5/0.2/2.6 cm 이동.
+//   · 왼손: 손바닥 법선 p 가 위를 향하고, 공 중심이 손바닥 정면(+p) K 위에 놓이도록 매 프레임 역산 IK.
+//     f0~: 손바닥 위 → f80~380 공이 손끝 쪽으로 굴러가며 → f410 릴리즈(측정 자세와 연속).
+//   · 릴리즈 후 f410~470 은 측정 왼팔로 짧게 블렌드.
+const SRV_TOSS = {
+  fEnd: 410, fD0: 80, fD1: 250, fRoll0: 120, fRoll1: 300, fOut0: 410, fOut1: 470,
+  K: 0.123, a0: 0.09, a1: 0.435, b0: 0.16, b1: 0.02, c0: 0.02,
+  dS: 0.045, dX: 0.002, dN: 0.095,          // f0 요크 안착 오프셋 (장축 4.5 · X 0.2 · N 4.2 cm)
+  curl: { index: [12, 16, 10], middle: [14, 18, 12], ring: [16, 20, 14], pinky: [18, 22, 14], thumb: [10, 10, 10] },
+};
+const _svT = { init: false };
+const _upV = new THREE.Vector3(0, 1, 0);
+function srvTossInit() {
+  if (_svT.init) return;
+  const a0 = motion.sampleAtTime(0);
+  const S0 = new THREE.Vector3(a0.racket.shaft[0], a0.racket.shaft[1], a0.racket.shaft[2]).normalize();
+  const N0 = new THREE.Vector3(a0.racket.normal[0], a0.racket.normal[1], a0.racket.normal[2]);
+  N0.addScaledVector(S0, -N0.dot(S0)).normalize();
+  const X0 = new THREE.Vector3().crossVectors(S0, N0).normalize();
+  const a1 = motion.sampleAtTime(SRV_TOSS.fEnd / motion.fps);
+  const lift1 = a1.liftY || 0;
+  const sh1 = new THREE.Vector3(a1.nominalPts[11].x, a1.nominalPts[11].y + lift1, a1.nominalPts[11].z);
+  _svT.S0 = S0; _svT.N0 = N0; _svT.X0 = X0;
+  _svT.m0 = new THREE.Vector3(S0.x, 0, S0.z).normalize();
+  _svT.m1 = new THREE.Vector3(a1.ball[0] - sh1.x, a1.ball[1] - sh1.y, a1.ball[2] - sh1.z).normalize();
+  _svT.init = true;
+}
+function srvTossPoseAt(f) {
+  srvTossInit();
+  const raw = motion.sampleAtTime(f / motion.fps);
+  const lift = raw.liftY || 0;
+  const shoL = new THREE.Vector3(raw.nominalPts[11].x, raw.nominalPts[11].y + lift, raw.nominalPts[11].z);
+  const shoR = new THREE.Vector3(raw.nominalPts[12].x, raw.nominalPts[12].y + lift, raw.nominalPts[12].z);
+  const ball = new THREE.Vector3(raw.ball[0], raw.ball[1], raw.ball[2]);
+  const wd = 1 - smootherstep01(SRV_TOSS.fD0, SRV_TOSS.fD1, f);
+  if (wd > 1e-4) ball.addScaledVector(_svT.S0, SRV_TOSS.dS * wd).addScaledVector(_svT.X0, SRV_TOSS.dX * wd).addScaledVector(_svT.N0, SRV_TOSS.dN * wd);
+  const s = smootherstep01(0, 160, f);
+  const uB = ball.clone().sub(shoL).normalize();
+  const m = _svT.m0.clone().lerp(uB, s).normalize();
+  const p = _upV.clone().addScaledVector(m, -_upV.dot(m)).normalize();
+  const aG = new THREE.Vector3().crossVectors(p, m).normalize();
+  const u = smootherstep01(SRV_TOSS.fRoll0, SRV_TOSS.fRoll1, f);
+  const ub = smootherstep01(SRV_TOSS.fRoll1, SRV_TOSS.fEnd, f);
+  const a = SRV_TOSS.a0 + (SRV_TOSS.a1 - SRV_TOSS.a0) * u;
+  const b = SRV_TOSS.b0 + (SRV_TOSS.b1 - SRV_TOSS.b0) * ub + 0.03 * u * (1 - ub), c = SRV_TOSS.c0 * (1 - u);
+  const rel = new THREE.Vector3().addScaledVector(m, a).addScaledVector(p, b).addScaledVector(aG, c);
+  const wrist = ball.clone().sub(rel);
+  const dvec = wrist.clone().sub(shoL); const dist = dvec.length();
+  const maxR = (DIM.upperArm + DIM.foreArm) * 0.995;
+  if (dist > maxR) wrist.copy(shoL).addScaledVector(dvec, maxR / dist);   // 손목만 한계로 (공 위치는 보존)
+  const side = new THREE.Vector3().subVectors(shoL, shoR).normalize();
+  const pole = new THREE.Vector3(0, -0.85, 0).addScaledVector(side, 0.50).normalize();
+  const ik = solveTwoBoneIK(shoL, wrist, DIM.upperArm, DIM.foreArm, pole);
+  const tipLen = DIM.handLen;
+  const idx = wrist.clone().addScaledVector(m, tipLen);
+  const lat = new THREE.Vector3().crossVectors(m, _upV);
+  if (lat.lengthSq() < 1e-6) lat.set(1, 0, 0);
+  lat.normalize();
+  const pinky = wrist.clone().addScaledVector(m, tipLen * 0.8).addScaledVector(lat, 0.08);
+  const thumb = wrist.clone().addScaledVector(m, tipLen * 0.45).addScaledVector(lat, -0.12);
+  return { ball, wrist, elbow: ik.elbow, idx, pinky, thumb, m, p, lift };
+}
+// 릴리즈 이후(410~1300): 손 방향은 측정 데이터(P19−P15)를 따르되, 손바닥 롤은 릴리즈 자세에서 평행이송해
+//   applyPose 최소회전 롤이 만드는 180° 급반전(손바닥 뒤집힘)을 막는다. 1150→1300 에서 측정 롤로 블렌드.
+const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+function srvTossRollAt(f) {
+  srvTossInit();
+  const m410 = _svT.m1;
+  const p = _upV.clone().addScaledVector(m410, -_upV.dot(m410)).normalize();
+  const mPrev = m410.clone();
+  const hi = Math.min(f, 1300);
+  for (let g = 415; g <= hi; g += 5) {
+    const fr = motion.sampleAtTime(g / motion.fps);
+    const a = fr.nominalPts[15], b = fr.nominalPts[19];
+    const m = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
+    if (m.lengthSq() < 1e-8) continue;
+    m.normalize();
+    _q1.setFromUnitVectors(mPrev, m);
+    p.applyQuaternion(_q1);
+    p.addScaledVector(m, -p.dot(m));
+    if (p.lengthSq() < 1e-8) p.copy(_upV).addScaledVector(m, -m.y);
+    p.normalize();
+    mPrev.copy(m);
+  }
+  return { m: mPrev, p: p };
+}
+function srvTossPalm(fr, f) {
+  if (f > 1300) return;
   const lift = fr.liftY || 0;
-  const rk = fr.racket;
-  const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
-  const Y = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
-  const Z = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]); Z.addScaledVector(Y, -Z.dot(Y)).normalize();
-  const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
-  const cm = SRV.CM;
-  const rkPt = (o) => B.clone().addScaledVector(Y, o.along * cm).addScaledVector(X, o.x * cm).addScaledVector(Z, o.z * cm);
-  const ballT = rkPt(H.ball), wristT = rkPt(H.wrist);
-  const wp = (i) => new THREE.Vector3(fr.nominalPts[i].x, fr.nominalPts[i].y + lift, fr.nominalPts[i].z);
-  const shoL = wp(11), el0 = wp(13), wr0 = wp(15), ix0 = wp(19);
-  // 도달 한계 클램프(팔 길이 안) 후 2본 IK
-  const delta = wristT.clone().sub(shoL), dl = delta.length();
-  const maxR = (DIM.upperArm + DIM.foreArm) * 0.995, minR = Math.abs(DIM.upperArm - DIM.foreArm) + 1e-3;
-  const wristC = shoL.clone().addScaledVector(delta.divideScalar(Math.max(1e-9, dl)), Math.max(minR, Math.min(maxR, dl)));
-  // 팔꿈치 pole: 손 방향(h)을 몸통→손목 축에 수직으로 뺀 반대쪽 — 전완이 손 방향과 가장 정렬되는(손목 굴곡 최소) 해.
-  //  실측 팔꿈치 방향을 pole 로 쓰면 전완이 라켓 뒤(−z)에서 나와 손이 90° 이상 꺾였다.
-  const dirToW = wristC.clone().sub(shoL).normalize();
-  const h0 = ballT.clone().sub(wristC).normalize();
-  const pole = h0.clone().addScaledVector(dirToW, -h0.dot(dirToW)).negate();
-  if (pole.lengthSq() < 1e-6) pole.copy(el0).sub(shoL);
-  const ik = solveTwoBoneIK(shoL, wristC, DIM.upperArm, DIM.foreArm, pole);
-  const handDir = ballT.clone().sub(wristC).normalize();
-  const ixT = wristC.clone().addScaledVector(handDir, DIM.handLen);
+  const rawP = {};
+  for (const i of [13, 15, 17, 19, 21]) rawP[i] = { x: fr.nominalPts[i].x, y: fr.nominalPts[i].y, z: fr.nominalPts[i].z };
   const setW = (i, v) => { fr.nominalPts[i] = { x: v.x, y: v.y - lift, z: v.z }; fr.pts[i] = { x: v.x, y: v.y, z: v.z }; };
-  setW(13, el0.clone().lerp(ik.elbow, w));
-  setW(15, wr0.clone().lerp(wristC, w));
-  setW(19, ix0.clone().lerp(ixT, w));
-  const b0 = fr.ball;
-  fr.ball = [b0[0] + (ballT.x - b0[0]) * w, b0[1] + (ballT.y - b0[1]) * w, b0[2] + (ballT.z - b0[2]) * w];
+  if (f <= SRV_TOSS.fEnd) {
+    const P = srvTossPoseAt(f);
+    setW(13, P.elbow); setW(15, P.wrist); setW(19, P.idx); setW(17, P.pinky); setW(21, P.thumb);
+    fr.ball = [P.ball.x, P.ball.y, P.ball.z];
+    fr.tossHand = { m: [P.m.x, P.m.y, P.m.z], p: [P.p.x, P.p.y, P.p.z], w: 1 };
+    fr.tossCurl = smootherstep01(270, 360, f);
+  } else {
+    if (f <= SRV_TOSS.fOut1) {
+      const w = smootherstep01(SRV_TOSS.fOut0, SRV_TOSS.fOut1, f);       // 0 → 1 (raw)
+      const B = srvTossPoseAt(SRV_TOSS.fEnd);
+      const bw = { 13: B.elbow, 15: B.wrist, 17: B.pinky, 19: B.idx, 21: B.thumb };
+      for (const i of [13, 15, 17, 19, 21]) {
+        const rw = new THREE.Vector3(rawP[i].x, rawP[i].y + lift, rawP[i].z);
+        setW(i, bw[i].clone().lerp(rw, w));
+      }
+    }
+    const wRoll = 1 - smootherstep01(1150, 1300, f);
+    if (wRoll > 1e-4) {
+      const R = srvTossRollAt(f);
+      fr.tossHand = { m: [R.m.x, R.m.y, R.m.z], p: [R.p.x, R.p.y, R.p.z], w: wRoll };
+      fr.tossCurl = 1;
+    }
+  }
+}
+
+// ── 3.13.1: 왼손 그립 가중치 (핸들~목 범위 게이트 · 시간 제로위상 평활) ───────────────
+function leftGripWeightGeom(fr) {
+  const rk = fr.racket;
+  if (!rk || !fr.nominalPts) return 0;
+  const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
+  const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+  const q = fr.nominalPts[15];
+  const W = new THREE.Vector3(q.x, q.y + (fr.liftY || 0), q.z);
+  const rel = W.clone().sub(B);
+  const along = rel.dot(S);
+  const perp = rel.addScaledVector(S, -along).length();
+  const wBase = leftGripWeight(perp);
+  const hi = RACKET_DIM.armY1 * DIM.racketScale + 0.02;
+  const gate = smootherstep01(-0.06, 0.02, along) * (1 - smootherstep01(hi, hi + 0.10, along));
+  return wBase * gate;
+}
+function leftGripWeightAt(f) {
+  const step = 15, K = 8, sig = 45;
+  let acc = 0, ws = 0;
+  for (let k = -K; k <= K; k++) {
+    const ff = Math.max(0, Math.min(motion.N, f + k * step));
+    const frs = motion.sampleAtTime(ff / motion.fps);
+    const wk = Math.exp(-0.5 * Math.pow(k * step / sig, 2));
+    acc += wk * leftGripWeightGeom(frs); ws += wk;
+  }
+  return acc / ws;
 }
 
 // ③ FINISH 출렁임 감쇠 — 흉추 프레임 기준 시간 정지(1.60 → 1.74 s 감속, 이후 고정)
@@ -1203,7 +1385,7 @@ function serveViewAt(f) {
   const fr = motion.sampleAtTime(t);
   if (currentStroke !== "serve") return fr;
   srvSmoothArm(fr, t);
-  srvReadyHold(fr, f);
+  srvTossPalm(fr, f);
   srvFinishHold(fr, t);
   return fr;
 }
@@ -1231,6 +1413,8 @@ function renderSceneAt(f, ui) {
   applyPose(rig, fr.nominalPts, fr.frame);
   if (fr.liftY) { rig.group.position.y += fr.liftY; rig.group.updateMatrixWorld(true); }
   applyRightHand(rig, fr.hand, null);
+  if (fr.tossHand) { applyLeftHand(rig, fr.tossHand, fr.tossHand.w); applyLeftCurl(rig, SRV_TOSS.curl, fr.tossCurl === undefined ? 1 : fr.tossCurl); }   // 3.13.1: 서브 토스 왼손 손바닥 방향 + 컵 손가락
+  else applyLeftCurl(rig, null);
   if (fr.racket) {
     const Sg = new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
     const Nk = new THREE.Vector3(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]);
@@ -1239,12 +1423,9 @@ function renderSceneAt(f, ui) {
     // v2.1: 양손 백핸드(bh2) — 왼팔 연속 2-bone IK가 왼손을 핸들에 고정(포인트는 이미 베이크된 nominal pts에 포함), 여기서는
     //       왼손 방향 + 5손가락 감기를 적용한다. 손목↔핸들 거리 기반 가중치: 붙어 있으면 1(≤4.6 cm), 늦은 피니시 릴리스에서 0(≥7.0 cm).
     if (motion.meta.leftGrip) {
-      const hlP = rig.bones.hand_l.getWorldPosition(new THREE.Vector3());
-      const Bp = new THREE.Vector3(fr.racket.butt[0], fr.racket.butt[1], fr.racket.butt[2]);
-      const rv = hlP.clone().sub(Bp);
-      const qq = Bp.clone().addScaledVector(Sg, rv.dot(Sg));
-      const dd = hlP.distanceTo(qq);
-      const wl = leftGripWeight(dd);
+      // 3.13.1: (a) 랙의 핸들~목 범위(along) 밖이면 0 — 버트 뒤·축 연장선 오탐으로 손이 홱 돌던 문제 차단
+      //         (b) 시간 제로위상 평활(σ 45 ms) — 랙이 스칠 때 가중치 급변 방지
+      const wl = leftGripWeightAt(f);
       if (wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl, racketScale: DIM.racketScale, throat: motion.meta.leftGrip.mode === "throat", axisX: Xk });
     }
   }
@@ -2043,8 +2224,9 @@ function updateRefLink() {
   if (!el) return;
   const def = refStrokeDef();
   const refs = (def && def.refs) || [];
-  if (!refs.length) { el.hidden = true; el.removeAttribute("href"); return; }
-  el.hidden = false;
+  const row = document.getElementById("refRow");
+  if (!refs.length) { el.hidden = true; el.removeAttribute("href"); if (row) row.hidden = true; return; }
+  el.hidden = false; if (row) row.hidden = false;
   el.href = refs[0].url;
   el.target = "_blank"; el.rel = "noopener noreferrer";
   el.textContent = "📺 참고 영상 보기";
@@ -2062,6 +2244,24 @@ function updateKicker() {
   updateBallLegend();
 }
 
+// ── 3.13.1: 집중 보기(설명·패널 숨김, 캔버스만) + 범례를 dock 바로 위에 배치 ──
+function layoutLegend() {
+  const box = document.getElementById("ballLegend");
+  if (!box) return;
+  if (document.documentElement.classList.contains("embed")) return;
+  const d = document.getElementById("dock");
+  const h = (d && !state.focus) ? d.getBoundingClientRect().height : 0;
+  box.style.bottom = Math.round(h + 10) + "px";
+}
+function setFocusView(on) {
+  state.focus = !!on;
+  document.body.classList.toggle("focus", state.focus);
+  const fb = document.getElementById("focusBtn");
+  if (fb) { fb.classList.toggle("on", state.focus); fb.setAttribute("aria-pressed", state.focus ? "true" : "false"); }
+  layoutLegend();
+  resize(); fitCamera(); renderNow();
+}
+
 // ── 3.13: 공 궤적 범례(들어오는 공/나가는 공/라켓 궤적) ──
 const BALL_KIND_KO = { topspin: "탑스핀", slice: "슬라이스(백스핀)", volley: "발리(펀치)", smash: "스매시", serve: "서브" };
 function updateBallLegend() {
@@ -2069,6 +2269,7 @@ function updateBallLegend() {
   if (!box || !motion) return;
   const bp = motion.ballPath;
   box.hidden = false;
+  layoutLegend();
   const eIn = document.getElementById("blIn"), eOut = document.getElementById("blOut");
   if (eIn) eIn.textContent = currentStroke === "serve" ? "토스 상승 → 낙하" : (bp && bp.entryDeg != null ? `바운드 후 상승 진입 ${bp.entryDeg}°` : "임팩트 전");
   if (eOut) eOut.textContent = bp && bp.launchDeg != null ? `${BALL_KIND_KO[bp.kind] || ""} ${bp.launchDeg > 0 ? "+" : ""}${bp.launchDeg}° · ${bp.speedOut} m/s` : "임팩트 후";
@@ -2237,6 +2438,7 @@ function bindEvents() {
         fitCamera(); renderNow();
         return;
       }
+      if (btn.id === "focusBtn") { setFocusView(!state.focus); return; }
       const key = btn.dataset.preset;
       if (!key || !PRESETS[key]) return;
       state.az = PRESETS[key].az * D2R;
@@ -2246,6 +2448,9 @@ function bindEvents() {
       fitCamera(); renderNow();
     });
   });
+
+  const fxb = document.getElementById("focusExit");
+  if (fxb) fxb.addEventListener("click", () => setFocusView(false));
 
   playBtn.addEventListener("click", () => {
     state.playing = !state.playing;
@@ -2447,6 +2652,7 @@ window.__pro = {
     state.az = azDeg * D2R; if (el !== undefined) state.el = el;
     clearPresetActive(); fitCamera(); renderNow(); return true;
   },
+  setFocus(on) { setFocusView(!!on); return state.focus; },
   setTrajWide(on, zoomK, shiftX) {
     state.trajWide = !!on;
     if (zoomK !== undefined) state.trajWideK = zoomK;
@@ -2952,6 +3158,68 @@ window.__pro = {
       ball: fr.ball.slice(), shaft: fr.shaft.toArray(), face: fr.face.toArray(), liftY: lift,
       world: { 11: W(11), 12: W(12), 13: W(13), 14: W(14), 15: W(15), 16: W(16), 17: W(17), 18: W(18), 19: W(19), 20: W(20), 21: W(21), 22: W(22), 27: W(27), 28: W(28) },
       srv: { hold: SRV.hold, finish: SRV.finish, bells: SRV.smooth.bells, sigma: +srvSmoothSigma(ff / motion.fps).toFixed(5), warpS: +srvFinishWarp(ff / motion.fps).toFixed(4) } };
+  },
+  // 3.13.1: 서브 토스 — 왼손 손바닥·공 접촉 및 공·손 ↔ 라켓 관통 계측 (렌더된 리그 + 스킨 메시, rig 단위)
+  serveTossCheck(frame) {
+    const f = Math.max(0, Math.min(motion.N, Math.round(frame === undefined ? state.frame : frame)));
+    state.playing = false; state.frame = f; renderNow();
+    const bp = n => rig.bones[n].getWorldPosition(new THREE.Vector3());
+    const wr = bp("hand_l"), el = bp("lowerarm_l"), sh = bp("upperarm_l");
+    const m = bp("middle_01_l").sub(wr).normalize();
+    const a = bp("pinky_01_l").sub(bp("index_01_l")); a.addScaledVector(m, -a.dot(m)).normalize();
+    const p = new THREE.Vector3().crossVectors(m, a).normalize().negate();
+    const aG = new THREE.Vector3().crossVectors(p, m).normalize();
+    const palmC = wr.clone().addScaledVector(m, 0.09).addScaledVector(aG, 0.02).addScaledVector(p, 0.06);
+    const vf = serveViewAt(f);
+    const ball = new THREE.Vector3(vf.ball[0], vf.ball[1], vf.ball[2]);
+    const rel = ball.clone().sub(palmC);
+    const elb = Math.acos(Math.max(-1, Math.min(1, sh.clone().sub(el).normalize().dot(wr.clone().sub(el).normalize())))) / D2R;
+    const bend = Math.acos(Math.max(-1, Math.min(1, m.dot(wr.clone().sub(el).normalize())))) / D2R;
+    // 라켓 표본 (핸들~목 엔벨롭 원통 + 후프 링)
+    const B = new THREE.Vector3(vf.racket.butt[0], vf.racket.butt[1], vf.racket.butt[2]);
+    const S = new THREE.Vector3(vf.racket.shaft[0], vf.racket.shaft[1], vf.racket.shaft[2]).normalize();
+    const N = new THREE.Vector3(vf.racket.normal[0], vf.racket.normal[1], vf.racket.normal[2]);
+    N.addScaledVector(S, -N.dot(S)).normalize();
+    const X = new THREE.Vector3().crossVectors(S, N).normalize();
+    const sc = DIM.racketScale;
+    const samples = [];
+    for (let y = 0.01; y <= Math.min(0.36, RACKET_DIM.armY1); y += 0.02) {     // 핸들·칼라
+      const al = y * sc; samples.push([B.clone().addScaledVector(S, al), racketRadiusAt(al, sc, false)]);
+    }
+    for (let y = RACKET_DIM.collarEnd; y <= RACKET_DIM.armY1 + 0.001; y += 0.02) {   // V자 목 두 팔(각각 원통)
+      const al = y * sc; const arm = racketArmAt(y);
+      for (const sg of [-1, 1]) samples.push([B.clone().addScaledVector(S, al).addScaledVector(X, sg * arm.x * sc), arm.r * sc]);
+    }
+    const cy = RACKET_DIM.hoopCY * sc, RX = RACKET_DIM.hoopRX * sc, RY = RACKET_DIM.hoopRY * sc, tube = RACKET_DIM.tube * sc;
+    for (let i = 0; i < 40; i++) { const th = i / 40 * Math.PI * 2; samples.push([B.clone().addScaledVector(S, cy + RY * Math.sin(th)).addScaledVector(X, RX * Math.cos(th)), tube]); }
+    for (let i = 0; i < 12; i++) { const u = (i + 0.5) / 12; samples.push([B.clone().addScaledVector(S, RACKET_DIM.bridgeY * sc).addScaledVector(X, (u * 2 - 1) * RACKET_DIM.bridgeHalf * sc), RACKET_DIM.bridgeR * sc]); }
+    let ballRk = 1e9;
+    for (const [c, r] of samples) ballRk = Math.min(ballRk, ball.distanceTo(c) - r - 0.082);
+    // 스킨 정점 (왼손 5손가락 + hand_l)
+    let sm = null; rig.group.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+    const g = sm.geometry, pos = g.attributes.position, J = g.attributes.skinIndex, W = g.attributes.skinWeight, bones = sm.skeleton.bones;
+    const v = new THREE.Vector3();
+    let dmin = 1e9, dorsMin = 1e9, palmMin = 1e9, handRk = 1e9, palmSideMin = 1e9;
+    const re = /^(hand_l|(index|middle|ring|pinky|thumb)_0[123]_l)$/;
+    for (let i = 0; i < pos.count; i++) {
+      let bi = 0, bw = 0;
+      for (let k = 0; k < 4; k++) { const w = W.getComponent(i, k); if (w > bw) { bw = w; bi = J.getComponent(i, k); } }
+      const nm = bones[bi] ? bones[bi].name : "";
+      if (!re.test(nm)) continue;
+      sm.applyBoneTransform(i, v.fromBufferAttribute(pos, i)); v.applyMatrix4(sm.matrixWorld);
+      const d = v.distanceTo(ball);
+      if (d < dmin) dmin = d;
+      const side = v.clone().sub(palmC).dot(p);
+      if (side >= 0) { palmMin = Math.min(palmMin, d); if (v.clone().sub(palmC).dot(m) < 0.12) palmSideMin = Math.min(palmSideMin, d); } else dorsMin = Math.min(dorsMin, d);
+      for (const [c, r] of samples) { const dd = v.distanceTo(c) - r; if (dd < handRk) handRk = dd; }
+    }
+    return { frame: f, palmUp: +p.y.toFixed(3), palm: p.toArray().map(x => +x.toFixed(3)), handDir: m.toArray().map(x => +x.toFixed(3)),
+      ball: ball.toArray().map(x => +x.toFixed(3)), wrist: wr.toArray().map(x => +x.toFixed(3)),
+      ballRelPalmP_cm: +(rel.dot(p) * RIG_UNIT_M * 100).toFixed(2), ballRelPalmM_cm: +(rel.dot(m) * RIG_UNIT_M * 100).toFixed(2),
+      ballSkinGap_cm: +((dmin - 0.082) * RIG_UNIT_M * 100).toFixed(2), palmSideGap_cm: +((palmMin - 0.082) * RIG_UNIT_M * 100).toFixed(2), dorsalGap_cm: +((dorsMin - 0.082) * RIG_UNIT_M * 100).toFixed(2),
+      uprightPalmGap_cm: +((palmSideMin - 0.082) * RIG_UNIT_M * 100).toFixed(2),
+      ballToRacket_cm: +(ballRk * RIG_UNIT_M * 100).toFixed(2), handToRacket_cm: +(handRk * RIG_UNIT_M * 100).toFixed(2),
+      elbowDeg: +elb.toFixed(1), wristBendDeg: +bend.toFixed(1) };
   },
   state() {
     const i = stageIndexForFrame(state.frame);

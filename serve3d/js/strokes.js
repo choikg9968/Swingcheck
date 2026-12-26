@@ -7,7 +7,7 @@
 //   ko: 비교 카드(표준 vs 내 스윙) 임베드 HUD용 짧은 한국어 단계명
 // 모든 수치는 meta.measured (리그에 구운 실측 프레임에서 다시 잰 값)에서 채운다.
 // 3.13: 참고 영상은 외부 아웃링크(YouTube · Essential Tennis)만 — 영상은 앱에 복제·임베드하지 않는다.
-const YT = (id) => "https://www.youtube.com/watch?v=" + id;
+const YT = (id, t) => "https://www.youtube.com/watch?v=" + id + (t ? "&t=" + t + "s" : "");
 export const STROKES = [
   { id: "serve", ko: "서브", en: "SERVE", refs: [
     { label: "페더러 서브 슬로모션", url: YT("mKXtVQnqhB4") },
@@ -24,22 +24,22 @@ export const STROKES = [
     { label: "원핸드 백 정면·측면·후면", url: YT("5_SnJPl4cz4") },
     { label: "페더러 원핸드 백 슬로모션", url: YT("MTP99IHemNA") } ] },
   { id: "fhv", ko: "포핸드 발리", en: "FH VOLLEY", refs: [
-    { label: "Essential Tennis — 페더러 발리 슬로모션", url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" },
-    { label: "발리 슬로모션", url: YT("5hVzOCpLNec") } ] },
+    { label: "발리 전용 슬로모션", url: YT("5hVzOCpLNec") },
+    { label: "Essential Tennis — 페더러 발리 슬로모션", url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" } ] },
   { id: "bhv", ko: "백핸드 발리", en: "BH VOLLEY", refs: [
-    { label: "Essential Tennis — 페더러 발리 슬로모션", url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" },
-    { label: "발리 슬로모션", url: YT("5hVzOCpLNec") } ] },
+    { label: "발리 전용 슬로모션", url: YT("5hVzOCpLNec") },
+    { label: "Essential Tennis — 페더러 발리 슬로모션", url: "https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" } ] },
   { id: "sm", ko: "스매시", en: "SMASH", refs: [
-    { label: "Essential Tennis — 페더러 오버헤드 슬로모션", url: "https://www.essentialtennis.com/roger-federer-overhead-full-slow-motion/" },
-    { label: "스매시 슬로모션", url: YT("tEqL6hvXNXY") } ] },
+    { label: "스매시 전용 슬로모션", url: YT("tEqL6hvXNXY") },
+    { label: "Essential Tennis — 페더러 오버헤드 슬로모션", url: "https://www.essentialtennis.com/roger-federer-overhead-full-slow-motion/" } ] },
   { id: "fhs", ko: "포핸드 슬라이스", en: "FH SLICE", refs: [
-    { label: "페더러 포핸드 슬라이스 (TennisUnleashed 11:08)", url: YT("lXJGRz1nep8") },
-    { label: "Essential Tennis 26:46 포핸드 슬라이스", url: YT("GsHLxNBaakU") },
+    { label: "TennisUnleashed — 포핸드 슬라이스 (11:08 에서 재생)", url: YT("lXJGRz1nep8", 668) },
+    { label: "Essential Tennis — 포핸드 슬라이스 (26:46 에서 재생)", url: YT("GsHLxNBaakU", 1606) },
     { label: "포핸드 코트레벨", url: YT("ganuXlG2MBU") } ] },
   { id: "bhs", ko: "백핸드 슬라이스", en: "BH SLICE", refs: [
-    { label: "페더러 백핸드 슬라이스 (Love Tennis 4:55)", url: YT("a8duoNtR6RU") },
-    { label: "페더러 백핸드 슬라이스 (Love Tennis 4:59)", url: YT("-CXrTTip_Bw") },
-    { label: "TennisUnleashed 11:08 전 종목", url: YT("lXJGRz1nep8") } ] },
+    { label: "페더러 백핸드 슬라이스 (Love Tennis 4:55 에서 재생)", url: YT("a8duoNtR6RU", 295) },
+    { label: "페더러 백핸드 슬라이스 (Love Tennis 4:59 에서 재생)", url: YT("-CXrTTip_Bw", 299) },
+    { label: "TennisUnleashed — 백핸드 슬라이스 (11:08 에서 재생)", url: YT("lXJGRz1nep8", 668) } ] },
 ];
 
 export function isServeMeta(meta) {

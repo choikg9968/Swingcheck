@@ -1,6 +1,6 @@
 # SwingCheck — 테니스 3D·코트 (웹 PWA)
 
-**SwingCheck 3.13**을 GitHub Pages에서 바로 실행하는 모바일 웹 앱(PWA)입니다.
+**SwingCheck 3.13.1**을 GitHub Pages에서 바로 실행하는 모바일 웹 앱(PWA)입니다.
 스마트폰 브라우저에서 열고 "홈 화면에 추가"하면 앱처럼 전체 화면으로 동작합니다.
 
 - **라이브 URL**: <https://choikg9968.github.io/Swingcheck/>
@@ -71,7 +71,7 @@ https://github.com/choikg9968/Swingcheck/issues/new?title=...[안 맞아요]...&
 | 진행률 | `56%` |
 | 뷰포트 크기 | `390×844 @2x` |
 | User-Agent | 브라우저 UA 문자열 |
-| 앱 · URL · 시각 | `SwingCheck 3.13 (웹 PWA)` · 현재 주소 · ISO 시각 |
+| 앱 · URL · 시각 | `SwingCheck 3.13.1 (웹 PWA)` · 현재 주소 · ISO 시각 |
 
 - 본문 맨 위에 **무엇이 안 맞나요?** 한 줄 적는 칸이 있습니다. (GitHub 로그인이 필요합니다 — 별도 서버·토큰 없음)
 - 검증용 훅: `window.__fbTest.buildIssueUrl()` → `{ url, title, body, fields }`

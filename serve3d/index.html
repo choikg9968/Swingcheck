@@ -65,17 +65,22 @@
     <button type="button" data-preset="front">정면 <small>90°</small></button>
     <button type="button" data-preset="back">후면 <small>180°</small></button>
     <button type="button" id="trajWideBtn" aria-pressed="false" title="공 궤적(임팩트 전·후)과 라켓 궤적 전체를 한눈에 보는 넓은 시점">궤적넓게 <small>wide</small></button>
+    <button type="button" id="focusBtn" aria-pressed="false" title="설명·패널을 숨기고 선수·라켓·공 궤적만 화면에 꽉 차게">집중 보기 <small>focus</small></button>
   </nav>
 
-  <!-- 3.13: 공 궤적 범례(들어오는 공=청록 점선 · 나가는 공=앰버 실선 · 라켓 궤적=라임) + 참고 영상 아웃링크 -->
+  <!-- 3.13.1: 집중 보기 해제 플로팅 버튼 -->
+  <button type="button" id="focusExit" aria-label="집중 보기 해제">✕ 집중 해제</button>
+
+  <!-- 3.13: 공 궤적 범례(들어오는 공=청록 점선 · 나가는 공=앰버 실선 · 라켓 궤적=라임) — 3.13.1: 참고 영상 링크는 dock 상단 슬림 줄로 이동 -->
   <div id="ballLegend" hidden>
     <div class="bl-row"><i class="bl-dot bl-in"></i><span>들어오는 공 <em id="blIn"></em></span></div>
     <div class="bl-row"><i class="bl-dot bl-out"></i><span>나가는 공 <em id="blOut"></em></span></div>
     <div class="bl-row"><i class="bl-dot bl-rk"></i><span>라켓 궤적 <em>테이크백 → 임팩트 → 피니시</em></span></div>
-    <a id="refVideoLink" class="ref-link" href="#" target="_blank" rel="noopener noreferrer" hidden>📺 참고 영상 보기</a>
   </div>
 
   <footer id="dock">
+    <!-- 3.13.1: 참고 영상 아웃링크 — dock 최상단 슬림 줄 (캔버스·단계 버튼·범례와 겹침 0) -->
+    <div id="refRow"><a id="refVideoLink" class="ref-link" href="#" target="_blank" rel="noopener noreferrer" hidden>📺 참고 영상 보기</a></div>
     <div id="chips" role="tablist" aria-label="단계 점프"></div>
     <!-- 2026-12-23: 390px 하단 잘림 수정 — 1줄: ▶·스크러버·시간 / 2줄: 배속·슬로모·셔터 -->
     <div id="transport">

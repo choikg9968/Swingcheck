@@ -3,7 +3,7 @@
 //   https://github.com/choikg9968/Swingcheck/issues/new?title=...&body=...
 // 담기는 값: 선택한 스윙 · 현재 프레임(ms) · 단계 · 뷰포트 크기 · user-agent · 실행 환경
 const REPO_ISSUE_NEW = "https://github.com/choikg9968/Swingcheck/issues/new";
-const APP_LABEL_FALLBACK = "SwingCheck 3.13 (웹 PWA)";
+const APP_LABEL_FALLBACK = "SwingCheck 3.13.1 (웹 PWA)";
 // 버전 문구는 화면의 단일 출처(index.html #myVersion, 예: "SwingCheck 3.13 · Tennis-MoCap CC BY-SA 3.0")에서 읽는다 — 하드코딩 드리프트 방지
 function appLabel() {
   try {

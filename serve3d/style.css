@@ -242,8 +242,9 @@ html.embed-clear #app { background: transparent !important; }
 html.embed-clear #shutter2d { display: none; }
 
 
-/* ── 3.13: 공 궤적 범례 + 참고 영상 아웃링크 ───────────────────────────── */
-#ballLegend { position:absolute; left:16px; bottom:158px; display:flex; flex-direction:column; gap:5px; padding:9px 11px; background:rgba(8,12,16,.62); border:1px solid rgba(255,255,255,.10); border-radius:12px; font-size:11px; letter-spacing:.01em; color:#dfe7ee; backdrop-filter:blur(6px); z-index:6; max-width:min(46vw,300px); }
+/* ── 3.13: 공 궤적 범례 + 참고 영상 아웃링크 ─────────────────────────────
+   3.13.1: 범례는 dock 바로 위(bottom 은 JS 로 dock 높이에 맞춤) · 참고 영상은 dock 최상단 슬림 줄(#refRow) */
+#ballLegend { position:absolute; left:16px; bottom:158px; display:flex; flex-direction:column; gap:5px; padding:9px 11px; background:rgba(8,12,16,.62); border:1px solid rgba(255,255,255,.10); border-radius:12px; font-size:11px; letter-spacing:.01em; color:#dfe7ee; backdrop-filter:blur(6px); z-index:6; max-width:min(46vw,300px); pointer-events:none; }
 #ballLegend[hidden]{ display:none; }
 #ballLegend .bl-row{ display:flex; align-items:center; gap:7px; white-space:nowrap; }
 #ballLegend em{ font-style:normal; opacity:.62; }
@@ -251,12 +252,21 @@ html.embed-clear #shutter2d { display: none; }
 #ballLegend .bl-in{ border-top-style:dashed; border-color:#38bdf8; }
 #ballLegend .bl-out{ border-color:#ffb020; }
 #ballLegend .bl-rk{ border-color:#ccff00; }
-#ballLegend .ref-link{ display:inline-block; margin-top:4px; padding:7px 11px; border-radius:999px; background:#ccff00; color:#0b0e04; font-weight:800; font-size:11.5px; text-decoration:none; text-align:center; }
-#ballLegend .ref-link:hover{ filter:brightness(1.08); }
+#refRow{ display:flex; justify-content:flex-end; align-items:center; }
+#refRow[hidden]{ display:none; }
+#refRow .ref-link, #ballLegend .ref-link{ display:inline-block; padding:5px 11px; border-radius:999px; background:#ccff00; color:#0b0e04; font-weight:800; font-size:11px; text-decoration:none; text-align:center; line-height:1.25; white-space:nowrap; }
+#refRow .ref-link:hover{ filter:brightness(1.08); }
 #angles button#trajWideBtn.on { background: #38bdf8; border-color: #38bdf8; color: #04121c; box-shadow: 0 0 14px rgba(56,189,248,.45); }
+#angles button#focusBtn.on { background: #ccff00; border-color: #ccff00; color: #0b0e04; box-shadow: 0 0 14px rgba(204,255,0,.45); }
+/* 3.13.1: 집중 보기 — 설명·패널 숨기고 캔버스만 (작은 해제 버튼 1개) */
+#focusExit { display:none; position:absolute; top:10px; right:10px; z-index:30; padding:6px 11px; border-radius:999px; border:1px solid rgba(255,255,255,.25); background:rgba(8,12,16,.62); color:#dfe7ee; font:inherit; font-size:11px; font-weight:700; cursor:pointer; backdrop-filter:blur(6px); }
+body.focus #focusExit { display:inline-block; }
+body.focus #strokes, body.focus #hud, body.focus #angles, body.focus #dock, body.focus #ballLegend,
+body.focus #overlaySvg, body.focus #labels, body.focus .callout, body.focus #vignette { display:none !important; }
 @media (max-width: 480px) {
   #ballLegend { left:10px; bottom:162px; font-size:10px; padding:7px 9px; max-width:64vw; }
-  #ballLegend .ref-link { font-size:10.5px; padding:6px 9px; }
+  #refRow .ref-link { font-size:10px; padding:4px 9px; }
 }
 html.embed #ballLegend { left:8px; bottom:8px; font-size:9.5px; padding:5px 7px; max-width:62%; }
 html.embed #ballLegend .bl-row { display:none; }
+html.embed #refRow { display:none; }

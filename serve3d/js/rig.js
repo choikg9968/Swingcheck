@@ -159,12 +159,12 @@ export function makeRig(group) {
   // 머리 정면 로컬 축(rest 자세에서 mesh는 +Z를 바라본다) — 시선 look-at용
   const headFwdLocal = rest.head ? new THREE.Vector3(0, 0, 1).applyQuaternion(rest.head.worldQ.clone().invert()).normalize() : new THREE.Vector3(0, 0, 1);
   // ── v2.1: 왼손 정지 프레임 + 왼손 손가락 5개 체인(15본) — 양손 백핸드 왼손 그립(오른손의 x-거울) ──
-  let handRestL = null, fingersL = {}, fingerAimL = {};
+  let handRestL = null, fingersL = {}, fingerAimL = {}, fingerAxisL = {};
   if (handRest && bones.hand_l) {
     const m0L = new THREE.Vector3(-handRest.m0.x, handRest.m0.y, handRest.m0.z);
     const p0L = new THREE.Vector3(-handRest.p0.x, handRest.p0.y, handRest.p0.z);
     const z0L = new THREE.Vector3().crossVectors(m0L, p0L).normalize();
-    handRestL = { m0: m0L, p0: p0L, z0: z0L };
+    handRestL = { m0: m0L, p0: p0L, z0: z0L, fingerAxisL };
     for (const f of ["index", "middle", "ring", "pinky", "thumb"]) {
       const n1 = f + "_01_l", n2 = f + "_02_l", n3 = f + "_03_l";
       if (!bones[n1] || !bones[n2] || !bones[n3]) continue;
@@ -173,6 +173,9 @@ export function makeRig(group) {
       fingerAimL[n1] = d1.clone().applyQuaternion(rest[n1].worldQ.clone().invert()).normalize();
       fingerAimL[n2] = d2.clone().applyQuaternion(rest[n2].worldQ.clone().invert()).normalize();
       fingerAimL[n3] = d2.clone().applyQuaternion(rest[n3].worldQ.clone().invert()).normalize();
+      // v3.13.1: 왼손 손가락 굽힘 축 (손바닥 쪽 + 각도 = 손바닥으로 굽힘)
+      const axW = new THREE.Vector3().crossVectors(d2, p0L).normalize();
+      for (const nm of [n1, n2, n3]) fingerAxisL[nm] = axW.clone().applyQuaternion(rest[nm].worldQ.clone().invert()).normalize();
       const inv = 1 / torsoLen;
       fingersL[f] = { names: [n1, n2, n3], L: [L1 * inv, L2 * inv, FINGER_L3[f] || L2 * inv * 0.8], rf: FINGER_RF[f] || 0.02 };
     }
@@ -180,7 +183,49 @@ export function makeRig(group) {
   return { group, bones, rest, axis, bindFrame, torsoLen, handRest, fingers, fingerAim, handRestL, fingersL, fingerAimL, headFwdLocal };
 }
 
-// ── v3: 오른손 방향(중수골 m · 손바닥 법선 p)을 실측 프레임에서 직접 지정 + 주먹 감기 ──
+// ── v3.13.1: 왼손 손바닥 프레임 직접 지정 (m: 손목→중수골, p: 손바닥 법선) — 오른손 applyRightHand 의 왼손 대응 ──
+// w(0..1) 가 있으면 현재 손 자세에서 slerp (해제·블렌드용).
+export function applyLeftHand(rig, hand, w) {
+  const hb = rig.bones.hand_l;
+  if (!hb || !rig.handRestL || !hand) return;
+  const hr = rig.handRestL;
+  const m = new THREE.Vector3(hand.m[0], hand.m[1], hand.m[2]).normalize();
+  const p = new THREE.Vector3(hand.p[0], hand.p[1], hand.p[2]);
+  p.addScaledVector(m, -p.dot(m));
+  if (p.lengthSq() < 1e-8) p.copy(hr.p0);
+  p.normalize();
+  const z = new THREE.Vector3().crossVectors(m, p).normalize();
+  const B0 = new THREE.Matrix4().makeBasis(hr.m0, hr.p0, hr.z0);
+  const B1 = new THREE.Matrix4().makeBasis(m, p, z);
+  const dq = new THREE.Quaternion().setFromRotationMatrix(B1.multiply(B0.transpose()));
+  const worldQ = dq.multiply(rig.rest.hand_l.worldQ.clone());
+  const parentQ = hb.parent.getWorldQuaternion(new THREE.Quaternion());
+  const qT = parentQ.clone().invert().multiply(worldQ);
+  if (w === undefined || w >= 0.999) hb.quaternion.copy(qT);
+  else if (w > 1e-4) hb.quaternion.slerp(qT, w);
+  hb.updateMatrixWorld(true);
+}
+
+// ── v3.13.1: 왼손 손가락 굽힘 (curl = {index:[a,b,c], ...} 도) — 손바닥 쪽으로 말린다 ──
+export function applyLeftCurl(rig, curl, w) {
+  if (!curl || !rig.handRestL || !rig.handRestL.fingerAxisL) return;
+  const ww = (w === undefined) ? 1 : Math.max(0, Math.min(1, w));
+  if (ww <= 1e-4) return;
+  for (const f of Object.keys(curl)) {
+    const ang = curl[f];
+    for (let k = 0; k < 3; k++) {
+      const nm = f + "_0" + (k + 1) + "_l";
+      const b = rig.bones[nm];
+      const ax = rig.handRestL.fingerAxisL[nm];
+      if (!b || !ax) continue;
+      const qx = new THREE.Quaternion().setFromAxisAngle(ax, ang[k] * Math.PI / 180 * ww);
+      b.quaternion.copy(rig.rest[nm].local).multiply(qx);
+    }
+  }
+  rig.group.updateMatrixWorld(true);
+}
+
+// ── v3: 오른손 방향(중수골 m · 손바닥 법선 p)을 실측 프레임에서 직접 지정 + 주먹 감긴 ──
 // hand: { m:[x,y,z], p:[x,y,z] } (월드 방향, 정규화 단위 좌표계). curl: {index:[a,b,c],...} 생략 시 기본값.
 export function applyRightHand(rig, hand, curl) {
   const hb = rig.bones.hand_r;
@@ -413,10 +458,17 @@ export function applyLeftGrip(rig, S, butt, opts) {
       const inThroatSpan = localY >= RACKET_DIM.collarEnd && localY <= RACKET_DIM.armY1;
       if ((o.throat || inThroatSpan) && o.axisX) {
         // v3.12: 오픈 V자 목 — 손가락이 속한 쪽(side)의 목 팔 중심선 둘레를 감는다.
+        // v3.13.1: V목 하단(좁은 목)에서는 팔 중심이 축에 가까워 손가락 원이 반대 팔을 파고들므로,
+        //   armOff/RcArm 비율에 따라 단일 팔 랩 ↔ 축 중심 목 외곽(엔벨롭) 원통으로 연속 혼합한다.
         const arm = racketArmAt(along / scale);
         const side = relp.dot(o.axisX) >= 0 ? 1 : -1;
-        c = Bp.clone().addScaledVector(Sx, along).addScaledVector(o.axisX, side * arm.x * scale);
-        Rc = (arm.r + F.rf) * scale;
+        const armOff = arm.x * scale;
+        const RcArm = (arm.r + F.rf) * scale;
+        const ratio = armOff / Math.max(1e-6, RcArm);
+        const tArm = smootherstep01(0.98, 1.16, ratio);
+        const RcEnv = racketRadiusAt(along, scale, true) + F.rf * scale;
+        c = Bp.clone().addScaledVector(Sx, along).addScaledVector(o.axisX, side * armOff * tArm);
+        Rc = RcEnv * (1 - tArm) + RcArm * tArm;
       } else {
         Rc = handleR(along) + F.rf;
         c = Bp.clone().addScaledVector(Sx, along);
