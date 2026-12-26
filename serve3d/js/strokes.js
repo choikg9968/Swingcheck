@@ -1,7 +1,8 @@
-// strokes-3d-pro-v2.3 + 3.2 통합: 7종(서브 v4.2 + 6개 스윙 v2.3)
-//   5단계(READY → TAKEBACK → RACKET DROP → CONTACT → FINISH): 포핸드 · 투핸드 백 · 원핸드 백
-//   4단계(READY → TURN → CONTACT → FINISH): 포핸드 발리 · 백핸드 발리 · 스매시
-//   서브 v4.2: 5단계(TOSS → TROPHY → RACKET DROP → CONTACT → FINISH) — serve-3d-pro-v42 의 단계 정의 그대로
+// strokes-3d-pro-v2.4 + 3.12 통합: 7종(서브 v4.3 + 6개 스윙 v2.4)
+//   5단계(SPLIT STEP → TAKEBACK → RACKET DROP → CONTACT → FINISH): 포핸드 · 투핸드 백 · 원핸드 백
+//   4단계(SPLIT STEP → TURN → CONTACT → FINISH): 포핸드 발리 · 백핸드 발리 · 스매시
+//   서브 v4.3: 6단계(READY 준비 → TOSS → TROPHY → RACKET DROP → CONTACT → FINISH) — serve-3d-pro-v42 의 단계 정의 그대로
+//   3.12 (2026-12-26): 6개 스윙 첫 단계를 SPLIT STEP(스플릿스텝)으로 — 360 ms 호핑 + 착지(와이드·무릎 굽힘·양손 라켓 앞·왼손 요크) 후 유닛턴.
 //   v2.3: 라켓 헤드 노란 원(링)·CONTACT 선버스트 제거(6개 스윙 + 서브 동일) — 라켓 프레임·스트링 면이 그대로 보인다
 //   ko: 비교 카드(표준 vs 내 스윙) 임베드 HUD용 짧은 한국어 단계명
 // 모든 수치는 meta.measured (리그에 구운 실측 프레임에서 다시 잰 값)에서 채운다.
@@ -22,7 +23,7 @@ export function isServeMeta(meta) {
 const r1 = (x) => Math.round(x * 10) / 10;
 const f2 = (x) => (Math.round(x * 100) / 100).toFixed(2);
 
-const STAGE_KO = { ready: "준비", takeback: "테이크백", turn: "턴", toss: "토스", trophy: "트로피", drop: "라켓 드롭", contact: "임팩트", finish: "마무리" };
+const STAGE_KO = { split: "스플릿스텝", ready: "준비", takeback: "테이크백", turn: "턴", toss: "토스", trophy: "트로피", drop: "라켓 드롭", contact: "임팩트", finish: "마무리" };
 function withKo(arr, tk) {
   for (const s of arr) { if (!s.ko) s.ko = s.key === "takeback" ? (tk || STAGE_KO.takeback) : (STAGE_KO[s.key] || ""); }
   return arr;
@@ -45,20 +46,32 @@ export function buildStages(meta) {
   const bonesR_L = [[12, 14], [14, 16], [11, 13], [13, 15]];
   const bonesTK = isBh ? [[11, 13], [13, 15], [12, 14], [14, 16]] : bonesR;
 
-  const ready = {
-    key: "ready", num: 1, en: "READY", frame: S.ready, range: [0, mid(S.ready, S.takeback)], ribbon: 0,
-    desc: isVolley
-      ? `앞발을 딛고 라켓을 몸 앞에 세운 준비 자세 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
-      : isSmash
-        ? `옆으로 서서 라켓을 들고 공을 올려다보는 준비 자세 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
-      : (id === "bh2"
-        ? `양손으로 핸들을 잡은 준비 자세(왼손이 오른손 바로 위) — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}°·왼팔꿈치 ${r1(st.ready.elbowL)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`
-        : `어깨너비 스탠스로 라켓을 몸 앞에 — 라켓 헤드 ${f2(st.ready.headY_M)} m · 오른팔꿈치 ${r1(st.ready.elbowR)}° · 무릎 좌 ${r1(st.ready.kneeL)}°·우 ${r1(st.ready.kneeR)}°.`),
+  const S0 = (S.split !== undefined) ? S.split : S.ready;          // 3.12: 6개 스윙 첫 단계 = SPLIT STEP (이전 데이터는 READY)
+  const st0 = st.split || st.ready || {};
+  const splitStep = (S.split !== undefined);
+  const split = {
+    key: splitStep ? "split" : "ready", num: 1, en: splitStep ? "SPLIT STEP" : "READY", frame: S0,
+    range: [0, mid(S0, S.takeback)], ribbon: 0,
+    desc: splitStep
+      ? (isVolley
+        ? `스플릿스텝 착지 — 짧게 호핑해 어깨너비 넘는 스탠스로 내려앉아 무릎을 굽히고 몸을 낮춘다. 컨티넨탈 그립 라켓을 몸 앞에 세우고 왼손은 목(요크)을 잡는다 — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+        : isSmash
+          ? `스플릿스텝 착지 — 짧게 호핑해 내려앉으며 양손으로 라켓을 몸 앞에 들고 공을 올려다본다. 여기서 바로 옆으로 돌아 스매시 준비 — 라켓 헤드 ${f2(st0.headY_M)} m · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+          : (id === "bh2"
+            ? `스플릿스텝 착지 — 짧게 호핑해 와이드 스탠스로 내려앉고 무릎을 굽혀 몸을 낮춘다. 양손으로 핸들을 잡고(왼손이 오른손 위) 공을 기다린다 — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}°·왼팔꿈치 ${r1(st0.elbowL)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+            : `스플릿스텝 착지 — 짧게 호핑해 와이드 스탠스로 내려앉아 무릎을 굽히고 몸을 낮춘다. 양손 라켓을 몸 앞에 두고(왼손은 목) 여기서 유닛턴으로 — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`))
+      : (isVolley
+        ? `앞발을 딛고 라켓을 몸 앞에 세운 준비 자세 — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+        : isSmash
+          ? `옆으로 서서 라켓을 들고 공을 올려다보는 준비 자세 — 라켓 헤드 ${f2(st0.headY_M)} m · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+          : (id === "bh2"
+            ? `양손으로 핸들을 잡은 준비 자세(왼손이 오른손 바로 위) — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}°·왼팔꿈치 ${r1(st0.elbowL)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`
+            : `어깨너비 스탠스로 라켓을 몸 앞에 — 라켓 헤드 ${f2(st0.headY_M)} m · 오른팔꿈치 ${r1(st0.elbowR)}° · 무릎 좌 ${r1(st0.kneeL)}°·우 ${r1(st0.kneeR)}°.`)),
     bones: bonesR,
     rings: [],
     callouts: [
-      { text: `RACKET HEAD ${f2(st.ready.headY_M)} m`, at: { racket: true }, ringU: 0.26 },
-      { text: `ELBOW ${r1(st.ready.elbowR)}°`, at: 14, ringU: 0.20 },
+      { text: splitStep ? `SPLIT STEP · LANDING ${f2(st0.headY_M)} m` : `RACKET HEAD ${f2(st0.headY_M)} m`, at: { racket: true }, ringU: 0.26 },
+      { text: `ELBOW ${r1(st0.elbowR)}°`, at: 14, ringU: 0.20 },
     ],
   };
 
@@ -67,8 +80,8 @@ export function buildStages(meta) {
   const shaftUp = sTb.shaft ? Math.round(Math.acos(Math.max(-1, Math.min(1, sTb.shaft.y))) * 180 / Math.PI) : null;
   const takeback = {
     // v3.7: 5단계 스윙은 테이크백 끝 = mid(takeback, drop) (이전 −1 이 중간 프레임을 비워 stageIndexForFrame 이 finish 로 튀었다)
-    key: "takeback", num: 2, en: tkEn, frame: S.takeback, range: [mid(S.ready, S.takeback) + 1, five ? mid(S.takeback, S.drop) : mid(S.takeback, S.contact)],
-    ribbon: five ? Math.min(240, Math.round((S.takeback - S.ready) * 0.55)) : Math.min(220, Math.round(dt * 0.35)),
+    key: "takeback", num: 2, en: tkEn, frame: S.takeback, range: [mid(S0, S.takeback) + 1, five ? mid(S.takeback, S.drop) : mid(S.takeback, S.contact)],
+    ribbon: five ? Math.min(240, Math.round((S.takeback - S0) * 0.55)) : Math.min(220, Math.round(dt * 0.35)),
     desc: isVolley
       ? `어깨를 돌려 라켓을 세운다(짧은 테이크백) — 라켓 헤드 ${f2(sTb.headY_M)} m · 어깨 기울기 ${r1(sTb.shTilt)}° · 오른팔꿈치 ${r1(sTb.elbowR)}°.`
       : isSmash
@@ -130,7 +143,7 @@ export function buildStages(meta) {
   };
 
   const tkKo = (isVolley || isSmash) ? "턴" : "테이크백";
-  if (!five) return withKo([ready, takeback, contact, finish], tkKo);
+  if (!five) return withKo([split, takeback, contact, finish], tkKo);
 
   // ── 3단계: RACKET DROP (볼 아래로 라켓 헤드가 떨어지는 슬롯) ──
   const sDr = st.drop;
@@ -153,7 +166,7 @@ export function buildStages(meta) {
       { text: `CONTACT −${Math.round(dtDrop)} ms`, at: { racket: true }, ringU: 0.30 },
     ],
   };
-  return withKo([ready, takeback, drop, contact, finish], tkKo);
+  return withKo([split, takeback, drop, contact, finish], tkKo);
 }
 
 // ── 서브 v4.2 단계 (serve-3d-pro-v42/js/app.js buildStages 그대로) ──────────────

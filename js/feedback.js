@@ -3,7 +3,23 @@
 //   https://github.com/choikg9968/Swingcheck/issues/new?title=...&body=...
 // 담기는 값: 선택한 스윙 · 현재 프레임(ms) · 단계 · 뷰포트 크기 · user-agent · 실행 환경
 const REPO_ISSUE_NEW = "https://github.com/choikg9968/Swingcheck/issues/new";
-const APP_LABEL = "SwingCheck 3.9 (웹 PWA)";
+const APP_LABEL_FALLBACK = "SwingCheck 3.12 (웹 PWA)";
+// 버전 문구는 화면의 단일 출처(index.html #myVersion, 예: "SwingCheck 3.12 · Tennis-MoCap CC BY-SA 3.0")에서 읽는다 — 하드코딩 드리프트 방지
+function appLabel() {
+  try {
+    const el = typeof document !== "undefined" ? document.getElementById("myVersion") : null;
+    const txt = el ? String(el.textContent || "").trim() : "";
+    const m = /^(SwingCheck\s+[0-9]+(?:\.[0-9]+)*)/.exec(txt);
+    return (m ? m[1] : APP_LABEL_FALLBACK.replace(/\s*\(웹 PWA\)$/, "")) + " (웹 PWA)";
+  } catch (e) { return APP_LABEL_FALLBACK; }
+}
+// 시각 표기: ISO(UTC) — 연도 4자리 고정 + 잘못된 기기 시계(예: 5자리 연도) 방어
+function isoAt(d) {
+  const t = d || new Date();
+  const y = t.getUTCFullYear();
+  if (!isFinite(t.getTime()) || y < 2020 || y > 2100) return new Date().toISOString();
+  return t.toISOString();
+}
 
 function $(id) { return document.getElementById(id); }
 
@@ -60,7 +76,7 @@ function collectFields() {
     vp: vp,
     ua: navigator.userAgent || "",
     url: location.href,
-    at: new Date().toISOString()
+    at: isoAt(new Date())
   };
 }
 
@@ -84,7 +100,7 @@ function buildBody(f) {
     "- 진행률: " + (f.progressPct != null ? f.progressPct + "%" : "–"),
     "- 뷰포트: " + f.viewport + " (scrollWidth " + f.vp.sw + ")",
     "- User-Agent: " + f.ua,
-    "- 앱: " + APP_LABEL + " · " + f.url,
+    "- 앱: " + appLabel() + " · " + f.url,
     "- 시각: " + f.at
   ].join("\n");
 }

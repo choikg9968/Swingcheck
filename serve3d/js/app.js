@@ -2007,7 +2007,7 @@ function buildStrokeBar() {
 
 function updateKicker() {
   const mt = motion.meta, src = mt.source || {};
-  const ver = currentStroke === "serve" ? "v4.2" : "v2.3";
+  const ver = currentStroke === "serve" ? "v4.3" : "v2.4";
   document.title = `${mt.ko} — 3D 표준 7종 뷰어 · C² 연속 스플라인 · 180° 셔터 모션블러`;
   if (kickerTextEl) kickerTextEl.textContent = `${mt.ko} · ${ver} · ${src.short || "Tennis-MoCap OptiTrack 100Hz · CC BY-SA 3.0"} · C² CONTINUOUS · 180° SHUTTER`;
 }

@@ -23,8 +23,8 @@ const KEY_OV = "view.ovop";
 const MODES = ["me", "std", "side", "overlay"];
 const VIEWER_URL = "./serve3d/index.html?embed=1";
 const STD3D_LABEL = {
-  fh: "포핸드 · v2.3", bh2: "투핸드 백 · v2.3", bh1: "원핸드 백 · v2.3", serve: "서브 · v4.2",
-  fhv: "포핸드 발리 · v2.3", bhv: "백핸드 발리 · v2.3", sm: "스매시 · v2.3"
+  fh: "포핸드 · v2.4", bh2: "투핸드 백 · v2.4", bh1: "원핸드 백 · v2.4", serve: "서브 · v4.3",
+  fhv: "포핸드 발리 · v2.4", bhv: "백핸드 발리 · v2.4", sm: "스매시 · v2.4"
 };
 
 function esc(s) {
