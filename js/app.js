@@ -9,6 +9,7 @@ import { createPlayer } from "./player.js";
 import { readPref, writePref, readSess, writeSess, listRecords, saveRecord, updateRecord, clearRecords, saveLastError } from "./store.js";
 import { smoothFrames } from "./smooth.js";
 import { phaseOfMetric, rowsByPhase, flagCount, sayFor, signNote, valueLine } from "./metricphase.js";
+import { REF_YT } from "./refs.js";   // 3.15: 참고 영상 표 — js/refs.js 단일 출처(마이 탭 드릴 바로가기와 공유)
 
 const $ = id => document.getElementById(id);
 const MAX_DUR = MAX_ANALYSIS_DUR;   // 2026-12-23: 10초 상한 제거 — 4분까지(길이에 따라 적응 fps + 다중동작 자동 추출)
@@ -413,15 +414,47 @@ function makeRecord() {
     unit: r.top.unit, status: r.top.status, lo: r.top.lo, hi: r.top.hi, dec: r.top.dec
   } : null;
   const det = state.detection || { found: a.found, total: a.total, ratio: (a.found / a.total) };
+  const tr = recordTrend(r);
   return {
-    ts: Date.now(), v: 2, stroke: state.stroke, strokeLabel: r.strokeLabel, hand: state.hand,
+    ts: Date.now(), v: 3, stroke: state.stroke, strokeLabel: r.strokeLabel, hand: state.hand,
     score: r.score, grade: r.grade, top: top,
     tImpact: Math.round(a.tImpact * 100) / 100,
     adjusted: state.impactOverride !== null, conf: a.confidence.level,
     detectPct: Math.round(det.ratio * 100), detectN: det.found, detectTotal: det.total,
     swingCount: (a.candidates || []).length, swingPick: (a.candidateIndex || 0) + 1,
-    model: state.model, fps: state.fps
+    model: state.model, fps: state.fps,
+    metrics: tr.metrics, phases: tr.phases, weak: tr.weak
   };
+}
+
+// ── 3.15: 마이 탭 추세 그래프·약점 드릴용 스냅샷 ─────────────────────────────
+// 기존 기록 필드는 그대로 두고(v:3), 지표별 값·품질(q)·단계별 점수·최약 지표를 더한다.
+//  · metrics: { k: { v, q, st } } — 실제로 기록되는 지표(어깨 회전·어깨 거상·임팩트 각도 …)
+//  · phases:  [7] 단계 점수 0~100 (그 단계 지표 품질 q 평균 · 지표 없는 단계는 null)
+//  · weak:    가장 낮은 품질(q) 지표 행 스냅샷 — 드릴 처방(lessonFor)에 그대로 넣는다
+function recordTrend(r) {
+  const rows = (r && r.rows) || [];
+  const metrics = {};
+  const phaseQ = [[], [], [], [], [], [], []];
+  let weak = null;
+  const r3 = x => Math.round(x * 1000) / 1000;
+  for (const x of rows) {
+    const hasV = typeof x.value === "number" && isFinite(x.value);
+    const hasQ = typeof x.q === "number" && isFinite(x.q);
+    if (hasV) metrics[x.k] = { v: r3(x.value), q: hasQ ? r3(x.q) : null, st: x.status };
+    if (hasQ) {
+      phaseQ[phaseOfMetric(x.k)].push(x.q);
+      if (!weak || x.q < weak.q) weak = x;
+    }
+  }
+  const phases = phaseQ.map(list => list.length ? Math.round(100 * list.reduce((a, b) => a + b, 0) / list.length) : null);
+  const weakRow = weak ? {
+    k: weak.k, label: weak.label, short: weak.short || weak.label, unit: weak.unit, dec: weak.dec,
+    value: r3(weak.value), lo: weak.lo, hi: weak.hi, mid: weak.mid, half: weak.half,
+    status: weak.status, flag: !!weak.flag, dir: weak.dir, severity: r3(weak.severity), q: r3(weak.q),
+    phase: phaseOfMetric(weak.k)
+  } : null;
+  return { metrics: metrics, phases: phases, weak: weakRow };
 }
 
 // ---- 그리기 ----
@@ -595,17 +628,7 @@ function setRefTab(which) {
   if (refV) { try { isStd ? refV.pause() : refV.load(); } catch (e) { /* ignore */ } }
 }
 // ── 3.13: 스윙별 참고 영상 아웃링크(YouTube · Essential Tennis) — 영상은 앱에 복제·임베드하지 않는다 ──
-const REF_YT = {
-  serve: { url: "https://www.youtube.com/watch?v=mKXtVQnqhB4", title: "페더러 서브 슬로모션 · https://www.youtube.com/watch?v=mKXtVQnqhB4 · https://www.youtube.com/watch?v=HV-kblzEnak" },
-  fh: { url: "https://www.youtube.com/watch?v=EFY460oquXw", title: "페더러 포핸드 슬로모션 · https://www.youtube.com/watch?v=ganuXlG2MBU · https://www.youtube.com/watch?v=lXJGRz1nep8" },
-  bh2: { url: "https://www.youtube.com/watch?v=6WyMFz4ynl4", title: "조코비치 투핸드 백 · https://www.youtube.com/watch?v=AJxDQ9Zs8pM" },
-  bh1: { url: "https://www.youtube.com/watch?v=5_SnJPl4cz4", title: "원핸드 백 정면·측면·후면 · https://www.youtube.com/watch?v=MTP99IHemNA" },
-  fhv: { url: "https://www.youtube.com/watch?v=5hVzOCpLNec", title: "발리 전용 슬로모션 · https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" },
-  bhv: { url: "https://www.youtube.com/watch?v=5hVzOCpLNec", title: "발리 전용 슬로모션 · https://www.essentialtennis.com/roger-federer-volleys-in-super-slow-motion/" },
-  sm: { url: "https://www.youtube.com/watch?v=tEqL6hvXNXY", title: "스매시 전용 슬로모션 · https://www.essentialtennis.com/roger-federer-overhead-full-slow-motion/" },
-  fhs: { url: "https://www.youtube.com/watch?v=lXJGRz1nep8&t=668s", title: "TennisUnleashed — 포핸드 슬라이스 11:08 · https://www.youtube.com/watch?v=GsHLxNBaakU&t=1606s · https://www.youtube.com/watch?v=ganuXlG2MBU" },
-  bhs: { url: "https://www.youtube.com/watch?v=a8duoNtR6RU&t=295s", title: "페더러 백핸드 슬라이스 4:55 · https://www.youtube.com/watch?v=-CXrTTip_Bw&t=299s · https://www.youtube.com/watch?v=lXJGRz1nep8&t=668s" }
-};
+// 3.15: REF_YT 표는 js/refs.js 로 분리(마이 탭 약점 드릴 바로가기와 같은 표를 공유).
 function syncYtLinks() {
   const r = REF_YT[state.stroke];
   ["refYtStd", "refYtInline"].forEach((id) => {
