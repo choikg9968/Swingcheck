@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// SwingCheck 3.14 CI 자체 점검 — 외부 의존성 없이 Node 24+ 에서 실행 (node tests/ci_check.mjs)
+// SwingCheck 3.15 CI 자체 점검 — 외부 의존성 없이 Node 24+ 에서 실행 (node tests/ci_check.mjs)
 //   1) 모든 JS 문법 검사 (node --check)
 //   2) serve3d/data/*.bin 헤더·노트 수 일치 검사 (json buffer.knots × floatsPerFrame × 4 = bin 바이트)
-//   3) 버전·문구 정합성 (3.14 · 시점 프리셋 6종 · 배속 0.08×~1.0× · 9동작)
+//   3) 버전·문구 정합성 (3.15 · 시점 프리셋 6종 · 배속 0.08×~1.0× · 9동작 · 3.15 시점 잠금/마이 추세 표지)
 //   4) 민감정보 0건 검사 (토큰·개인키·비밀번호 하드코딩)
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -73,10 +73,12 @@ const readme = readFileSync(path.join(ROOT, "README.md"), "utf8");
 const v30 = readFileSync(path.join(ROOT, "js", "v30.js"), "utf8");
 const s3dApp = readFileSync(path.join(ROOT, "serve3d", "js", "app.js"), "utf8");
 const appjs = readFileSync(path.join(ROOT, "js", "app.js"), "utf8");
-ok(idx.includes("SwingCheck 3.14"), "index.html 버전이 3.14 가 아님");
-ok(idx.includes('<span class="s3d-ver">v3.14</span>'), "index.html 표준 3D 배지가 v3.14 가 아님");
-ok(fbjs.includes('"SwingCheck 3.14 (웹 PWA)"'), "feedback.js 폴백 버전이 3.14 가 아님");
-ok(readme.includes("SwingCheck 3.14"), "README 버전이 3.14 가 아님");
+const playerjs = readFileSync(path.join(ROOT, "js", "player.js"), "utf8");
+const trendjs = readFileSync(path.join(ROOT, "js", "trend.js"), "utf8");
+ok(idx.includes("SwingCheck 3.15"), "index.html 버전이 3.15 가 아님");
+ok(idx.includes('<span class="s3d-ver">v3.15</span>'), "index.html 표준 3D 배지가 v3.15 가 아님");
+ok(fbjs.includes('"SwingCheck 3.15 (웹 PWA)"'), "feedback.js 폴백 버전이 3.15 가 아님");
+ok(readme.includes("SwingCheck 3.15"), "README 버전이 3.15 가 아님");
 ok(!/3\.13\.1/.test(idx + fbjs + readme), "3.13.1 잔존 문구가 있음");
 ok(idx.includes("시점 프리셋 6종"), "index.html 에 시점 프리셋 6종 문구 없음");
 ok(idx.includes("0.08×~1.0×"), "index.html 에 배속 0.08×~1.0× 문구 없음");
@@ -92,7 +94,16 @@ ok(s3dApp.includes("serve_lut.js") && existsSync(path.join(ROOT, "serve3d", "js"
 ok(s3dApp.includes("showFallback2D") && s3d.includes("inapp"), "3.14 WebGL 2D 폴백/inapp 처리 없음");
 ok(s3dApp.includes("setDrawRange") && s3dApp.includes("dprCapFor") && s3dApp.includes("_fullRib"), "3.14 리본 정적 버퍼·DPR 상한 처리 없음");
 ok(v30.includes("swingcheck:weather") && v30.includes("has-result"), "3.14 날씨 공유/데스크톱 레이아웃 훅 없음");
-ok(idx.includes("style.css?v=3.14") && s3d.includes("style.css?v=3.14") && s3d.includes("app.js?v=3.14"), "캐시 무효화 ?v=3.14 없음");
+ok(idx.includes("style.css?v=3.15") && s3d.includes("style.css?v=3.15") && s3d.includes("app.js?v=3.15"), "캐시 무효화 ?v=3.15 없음");
+ok(v30.includes("v=3.15") && !idx.includes("?v=3.14"), "3.15 캐시버스팅/iframe v=3.15 없음");
+// 3.15 기능 표지 — 시점 자동 잠금 비교 · 반투명 오버레이 · 마이 탭 추세/약점 드릴
+ok(idx.includes('id="cmpViewLock"') && idx.includes('id="cmpOvOpacity"') && idx.includes("id=\"cmpMode\""), "3.15 시점 잠금 토글/오버레이 슬라이더 UI 없음");
+ok(playerjs.includes("LOCK_AZ") && playerjs.includes("setViewLock") && playerjs.includes("view.lock"), "3.15 시점 자동 잠금(player.js) 없음");
+ok(s3dApp.includes("setViewLock") && s3dApp.includes("viewLock") && s3dApp.includes("gotoStageKey"), "3.15 뷰어 시점 잠금·단계 이동 API 없음");
+ok(idx.includes('id="myTrendCard"') && idx.includes('id="myTrend"'), "3.15 마이 탭 추세 카드 없음");
+ok(existsSync(path.join(ROOT, "js", "trend.js")) && v30.includes("trend.js") && v30.includes("renderMyTrend") && v30.includes("data-drill-3d"), "3.15 마이 탭 추세 모듈 연결 없음");
+ok(trendjs.includes("REF_YT") && trendjs.includes("data-drill-3d") && trendjs.includes("trend-empty") && trendjs.includes("REF_YT") && !/https?:\/\/(cdn|unpkg|jsdelivr|cdnjs)/i.test(trendjs), "3.15 추세 그래프(자체 SVG·빈 상태·드릴·외부 CDN 없음) 확인 실패");
+ok(appjs.includes("recordTrend") && appjs.includes("phases") && appjs.includes("weak"), "3.15 기록 스냅샷(metrics/phases/weak) 없음");
 // 9동작 — serve3d STROKES 목록(9종) + 분석 탭 기본 버튼 7개(+세부 선택 bh1·bhv·fhv 는 JS 가 생성)
 const strokesJs = readFileSync(path.join(ROOT, "serve3d", "js", "strokes.js"), "utf8");
 const strokeIds = [...strokesJs.matchAll(/\{ id: "([a-z0-9]+)"/g)].map((m) => m[1]);
@@ -103,7 +114,7 @@ ok(baseStrokeBtns === 7 && idx.includes('id="strokeSub"') && appjs.includes('"L"
 const mocap = readFileSync(path.join(ROOT, "serve3d", "js", "mocap.js"), "utf8");
 ok(mocap.includes("Catmull-Rom 3차"), "mocap.js 공 궤적 Catmull-Rom 표지 없음");
 ok(appjs.includes("loadModel") && !/prefetch|preload.*pose_landmarker/i.test(idx), "분석 모델 지연 로드 확인 실패(사전 로드 흔적)");
-notes.push("버전·문구 정합성: 3.14 · 프리셋 6종 · 0.08×~1.0× · 9동작 · 기능 표지 OK");
+notes.push("버전·문구 정합성: 3.15 · 프리셋 6종 · 0.08×~1.0× · 9동작 · 시점 잠금/추세 표지 OK");
 
 // ── 4) 민감정보 0건 ──────────────────────────────────────────────────────────
 // 기준: 비밀값 하드코딩(토큰·개인키·비밀번호). 카카오 JavaScript 키(KAKAO_JS_KEY)는 웹 공개용 앱 키로 코드에 넣는 것이 정상 → 제외.
@@ -146,7 +157,7 @@ ok(secretHits.length === 0, "민감정보 의심 " + secretHits.length + "건:\n
 notes.push(`민감정보 검사: ${textFiles.length}개 파일 · 0건`);
 
 // ── 출력 ─────────────────────────────────────────────────────────────────────
-console.log("SwingCheck 3.14 CI check");
+console.log("SwingCheck 3.15 CI check");
 for (const n of notes) console.log("  · " + n);
 console.log("  · .bin: " + binRows.slice(0, 2).join(" | ") + " …");
 if (fails.length) {

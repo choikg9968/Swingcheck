@@ -53,6 +53,7 @@ const state = {
   slowmo: false,                     // v3.8: 0.08× 임팩트 슬로모션 토글 (drop → contact 구간에서만 0.08× 로 부드럽게 감속)
   mirror: false, alignCfg: null,     // 3.3: 겹쳐 보기 좌우 반전 · 자동 정렬 설정
   orbitDeg: 0, camAzDeg: null,       // v3.11: 현재 적용된 오빗 방위각(도) · 실제 카메라 방위각(도)
+  viewLock: null,                    // 3.15: 시점 자동 잠금 — { azDeg } 이 있으면 드래그 회전을 막고 이 방위각으로 고정(비교 카드의 '시점 잠금')
   size: { w: 1, h: 1, dpr: 1 },
   camTarget: new THREE.Vector3(0, 0.6, 0), camDist: 12, lock: null,
 };
@@ -659,7 +660,9 @@ const _fcNeg = new THREE.Vector3(), _fcCamDirO = new THREE.Vector3(), _fcTFinal 
 function fitCamera() {
   if (!fit.frames || !camera) return;
   // 3.3: 좌우 반전(거울) — 반대쪽(+Z ↔ −Z)에서 보도록 방위각을 π만큼 돌린다
-  const azEff = state.mirror ? state.az + Math.PI : state.az;
+  // 3.15: 시점 자동 잠금이 켜져 있으면(겹쳐 보기 정렬 제외) 잠긴 방위각으로 카메라를 고정한다.
+  const azBase = (!state.alignCfg && state.viewLock) ? state.viewLock.azDeg * D2R : state.az;
+  const azEff = state.mirror ? azBase + Math.PI : azBase;
   if (state.lock) {
     const az0 = azEff, el0 = state.el;
     const dir = _fcDir.set(Math.sin(az0) * Math.cos(el0), Math.sin(el0), Math.cos(az0) * Math.cos(el0));
@@ -968,6 +971,35 @@ function setFrame(f) {
   holdLeft = 0;
   state.frame = Math.max(0, Math.min(motion ? motion.N : 0, f));
   state.dirty = true;
+}
+
+// 3.15: URL 로 여는 프리셋 계획 — 마이 탭 드릴 바로가기(동작·시점·배속 연결).
+//   ?stroke=<id>&preset=<side|diag|front|back>&az=<도>&stage=<단계 키>&speed=<배속>&slowmo=1&play=1
+function applyQueryPlan() {
+  const preset = QP.get("preset");
+  if (preset && PRESETS[preset]) { state.az = PRESETS[preset].az * D2R; state.el = 0.10; setPresetActive(preset); }
+  const azq = parseFloat(QP.get("az"));
+  if (isFinite(azq)) { state.az = azq * D2R; clearPresetActive(); }
+  const sp = parseFloat(QP.get("speed"));
+  if (isFinite(sp) && sp > 0) state.speed = sp;
+  if (QP.get("slowmo") === "1") {
+    state.slowmo = true;
+    if (slowmoBtn) { slowmoBtn.classList.add("on"); slowmoBtn.setAttribute("aria-pressed", "true"); }
+  }
+  const stk = QP.get("stage");
+  if (stk && STAGES.length) {
+    const want = String(stk).toLowerCase();
+    let i = STAGES.findIndex(s => s.key === want);
+    if (i < 0 && (want === "impact" || want === "contact")) i = STAGES.findIndex(s => s.key === "contact");
+    if (i < 0 && (want === "takeback" || want === "turn")) i = STAGES.findIndex(s => s.key === "takeback" || s.key === "turn");
+    if (i < 0 && (want === "trophy" || want === "drop" || want === "load")) i = STAGES.findIndex(s => s.key === want || s.key === "trophy" || s.key === "drop" || s.key === "turn" || s.key === "takeback");
+    if (i < 0 && want === "finish") i = STAGES.findIndex(s => s.key === "finish");
+    if (i >= 0) { state.frame = STAGES[i].frame; state.playing = false; }
+  }
+  const zq = parseFloat(QP.get("zoom"));
+  if (isFinite(zq) && zq > 0) state.zoom = Math.max(0.7, Math.min(2.4, zq));
+  if (QP.get("play") === "1") state.playing = true;
+  updateTransportUI();
 }
 
 // ── 렌더 ─────────────────────────────────────────────────────────────────────
@@ -2470,6 +2502,7 @@ async function init() {
   await switchStroke(STROKES.some(s => s.id === first) ? first : STROKES[0].id);
   state.ready = true;
   loadingEl.classList.add("hide");
+  applyQueryPlan();   // 3.15: 마이 탭 드릴 바로가기 — ?stroke=…&preset=…&stage=…&speed=…&slowmo=1&play=1
   resize();
   renderNow();
   // 나머지 스윙은 백그라운드에서 미리 받아 둔다 → 전환 0 지연
@@ -2480,11 +2513,13 @@ async function init() {
 let drag = null;
 function bindEvents() {
   canvas.addEventListener("pointerdown", e => {
+    if (state.viewLock) return;   // 3.15: 시점 자동 잠금 중에는 끌어도 회전하지 않는다(잠금 해제 후 자유 회전)
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   });
   canvas.addEventListener("pointermove", e => {
     if (!drag || drag.id !== e.pointerId) return;
+    if (state.viewLock) { drag = null; return; }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY;
     state.lock = null;
@@ -2771,6 +2806,37 @@ window.__pro = {
     if (v.panX !== undefined) state.panX = v.panX;
     if (v.panY !== undefined) state.panY = v.panY;
     clearPresetActive(); fitCamera(); renderNow(); return true;
+  },
+  // 3.15: 시점 자동 잠금 — { on, azDeg }. on=true 면 카메라를 azDeg 로 맞추고 드래그 회전을 막는다. on=false 면 수동 회전 가능.
+  setViewLock(o) {
+    const v = (typeof o === "object" && o) ? o : { on: !!o };
+    const on = v.on !== false;
+    if (!on) { state.viewLock = null; return { on: false, azDeg: +(state.az / D2R).toFixed(2) }; }
+    const azDeg = isFinite(Number(v.azDeg)) ? Number(v.azDeg) : +(state.az / D2R);
+    state.viewLock = { azDeg: azDeg };
+    state.lock = null;
+    state.az = azDeg * D2R;
+    fitCamera(); renderNow();
+    return { on: true, azDeg: azDeg };
+  },
+  viewLock() { return state.viewLock ? { on: true, azDeg: state.viewLock.azDeg } : { on: false, azDeg: null }; },
+  // 3.15: 단계 키로 이동(마이 탭 드릴 바로가기) — 'takeback' · 'trophy' · 'drop' · 'contact' · 'finish' …
+  gotoStageKey(key) {
+    if (!key || !STAGES.length) return null;
+    const want = String(key).toLowerCase();
+    const alias = { takeback: ["takeback", "turn", "trophy"], trophy: ["trophy", "turn", "takeback", "drop"], load: ["trophy", "drop", "takeback", "turn"],
+      drop: ["drop", "trophy", "takeback", "turn"], contact: ["contact"], impact: ["contact"], finish: ["finish", "contact"] };
+    const list = alias[want] || [want];
+    for (const k of list) {
+      const i = STAGES.findIndex(s => s.key === k);
+      if (i >= 0) { setStage(i); return { key: STAGES[i].key, idx: i, frame: STAGES[i].frame }; }
+    }
+    return null;
+  },
+  setSlowmo(on) {
+    state.slowmo = !!on;
+    if (slowmoBtn) { slowmoBtn.classList.toggle("on", state.slowmo); slowmoBtn.setAttribute("aria-pressed", state.slowmo ? "true" : "false"); }
+    renderNow(); return state.slowmo;
   },
   play(on) { state.playing = !!on; if (!state.playing) holdLeft = 0; updateTransportUI(); return state.playing; },
   setSpeed(s) { state.speed = s; updateTransportUI(); renderNow(); return state.speed; },
@@ -3320,6 +3386,7 @@ window.__pro = {
       ball: fr ? fr.ball.map(v => +v.toFixed(4)) : null,
       groundY, bodyTris: renderer && renderer.info ? renderer.info.render.triangles : 0, drawCalls: renderer && renderer.info ? renderer.info.render.calls : 0,
       dprCap: state.dprCap || null, lowPower: state.lowPower === undefined ? null : state.lowPower, fallback2d: !!state.fallback2d,
+      viewLock: state.viewLock ? { on: true, azDeg: state.viewLock.azDeg } : null,
       presets: Object.keys(PRESETS).map(k => ({ key: k, az: PRESETS[k].az }))
     };
   },

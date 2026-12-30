@@ -10,6 +10,9 @@
 //  · 내 영상: 기본은 깨끗한 원본(옛 주황 목각인형 없음). 보조선을 누르면 얇은 관절 선·점만 얹는다.
 //    3.3: 어두운 배경에서 상체가 환각으로 튀는 프레임은 그 뼈를 그리지 않고 '상체 검출 불안정' 배지를 띄운다.
 //  · 보기 4종: 내 영상 / 표준 / 나란히 / 겹쳐 보기(내 영상 위에 표준 3D를 고른 농도로 겹침)
+//  · 3.15: 시점 자동 잠금 — 촬영 각도(direction.js 의 az)에 맞춰 표준 3D 카메라 프리셋(az)을
+//    45° 간격 프리셋에 자동 정렬·잠금하는 토글. 잠금 중에는 3D 화면을 끌어도 회전하지 않고,
+//    토글을 끄면 언제든 끌어서 수동 회전할 수 있다. 임팩트 시점 보정(sync.js) 뒤에도 다시 잠긴다.
 import { makeTimeline, timeAtP, pAtTime, phaseIndexAtP, phaseP, nearestFrameIndex, clamp01,
   standardAnchors, stdFrameAtP, phaseWarp, warpAudit } from "./sync.js";
 import { drawVideoPane } from "./anim.js";
@@ -20,7 +23,28 @@ import { readSess, writeSess } from "./store.js";
 const KEY_MODE = "view.mode";
 const KEY_GUIDES = "view.guides";
 const KEY_OV = "view.ovop";
+const KEY_LOCK = "view.lock";
 const MODES = ["me", "std", "side", "overlay"];
+// 3.15: 시점 자동 잠금 카메라 프리셋 — 촬영 방위각(az)을 8방위(45° 간격)로 맞춘다(0 = 우측면 · 90 = 정면 · 270 = 후면).
+const LOCK_AZ = [
+  { az: 0, key: "side", label: "우측면 0°" },
+  { az: 45, key: "diag", label: "대각 45°" },
+  { az: 90, key: "front", label: "정면 90°" },
+  { az: 135, key: "diag", label: "대각 135°" },
+  { az: 180, key: "back", label: "좌측면 180°" },
+  { az: 225, key: "diag", label: "대각 225°" },
+  { az: 270, key: "rear", label: "후면 270°" },
+  { az: 315, key: "diag", label: "대각 315°" }
+];
+export function lockAzFor(dir) {
+  if (!dir || !dir.ok || !isFinite(dir.azDeg)) return { az: 0, key: "side", label: "우측면 0°", snapped: false, delta: null };
+  let best = LOCK_AZ[0], bd = 1e9;
+  for (const p of LOCK_AZ) {
+    const d = Math.abs(((dir.azDeg - p.az + 540) % 360) - 180);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return { az: best.az, key: best.key, label: best.label, snapped: true, delta: Math.round(bd * 10) / 10 };
+}
 const VIEWER_URL = "./serve3d/index.html?embed=1";
 const STD3D_LABEL = {
   fh: "포핸드 · v2.4.1", bh2: "투핸드 백 · v2.4.1", bh1: "원핸드 백 · v2.4.1", serve: "서브 · v4.3",
@@ -68,7 +92,8 @@ export function createPlayer() {
     dirBadge: g("cmpDirBadge"),
     scale: g("cmpScale"), scaleVal: g("cmpScaleVal"), shiftX: g("cmpShiftX"), shiftY: g("cmpShiftY"),
     anchorBar: g("cmpAnchorBar"), anchorNow: g("cmpAnchorNow"), nudgeMinus: g("cmpNudgeMinus"),
-    nudgePlus: g("cmpNudgePlus"), anchorReset: g("cmpAnchorReset"), anchorMsg: g("cmpAnchorMsg")
+    nudgePlus: g("cmpNudgePlus"), anchorReset: g("cmpAnchorReset"), anchorMsg: g("cmpAnchorMsg"),
+    viewLock: g("cmpViewLock")
   };
   if (!ui.card || !ui.video || !ui.overlay) return null;
 
@@ -83,6 +108,7 @@ export function createPlayer() {
     impactInfo: null,                                  // 2026-12-23: {tImpact, autoT, manual, imp, impAuto}
     onAnchor: null, onAnchorReset: null,               // 📍 지금이 임팩트 → app의 재계산 콜백
     anchorFlash: 0,
+    viewLock: true,                                    // 3.15: 시점 자동 잠금(기본 켜짐 · sessionStorage 에 저장)
     v: { frame: ui.frame, win: null, loaded: false, ready: false, failed: false, strokeId: "", stages: null, N: 0, fps: 1000, lastFrame: -1, timer: 0, wantStroke: "" }
   };
 
@@ -92,7 +118,8 @@ export function createPlayer() {
   st.mode = MODES.indexOf(savedMode) >= 0 ? savedMode : "side";
   const savedOv = parseFloat(readSess(KEY_OV));
   if (isFinite(savedOv) && savedOv >= 0.15 && savedOv <= 1) st.ovOp = savedOv;
-  syncGuideBtn(); syncOvUI(); syncAlignUI();
+  st.viewLock = readSess(KEY_LOCK) !== "0";            // 3.15: 기본 잠금 — 사용자가 끈 경우만 해제 상태로 시작
+  syncGuideBtn(); syncOvUI(); syncAlignUI(); syncLockUI();
   applyMode(st.mode, { persist: false });
 
   // ── 상태를 화면에 반영 ────────────────────────────────────────────────
@@ -106,6 +133,31 @@ export function createPlayer() {
     if (ui.card) ui.card.style.setProperty("--ov-op", String(st.ovOp));
     if (ui.ovRange) ui.ovRange.value = String(Math.round(st.ovOp * 100));
     if (ui.ovVal) ui.ovVal.textContent = Math.round(st.ovOp * 100) + "%";
+  }
+  // 3.15: 시점 자동 잠금 토글 UI
+  function syncLockUI() {
+    if (!ui.viewLock) return;
+    ui.viewLock.classList.toggle("on", !!st.viewLock);
+    ui.viewLock.setAttribute("aria-pressed", st.viewLock ? "true" : "false");
+    ui.viewLock.textContent = st.viewLock ? "🔒 시점 잠금" : "🔓 시점 잠금";
+    ui.viewLock.title = st.viewLock
+      ? "촬영 각도에 맞춰 표준 3D 시점을 잠급니다 — 끄면 3D 화면을 끌어서 직접 돌릴 수 있어요"
+      : "시점 잠금 꺼짐 — 3D 화면을 끌어서 자유롭게 돌릴 수 있어요 (누르면 다시 잠금)";
+  }
+  function setViewLock(on) {
+    const next = (on === undefined) ? !st.viewLock : !!on;
+    st.viewLock = next;
+    writeSess(KEY_LOCK, next ? "1" : "0");
+    syncLockUI();
+    const v = st.v;
+    const pr = (v.ready && v.win) ? v.win.__pro : null;
+    if (next) {
+      applyDirection();   // 다시 잠금: 촬영 각도 프리셋(az)으로 카메라를 맞추고 고정
+    } else {
+      if (pr && typeof pr.setViewLock === "function") { try { pr.setViewLock({ on: false }); } catch (e) { /* ignore */ } }
+      updateDirBadge();
+    }
+    return st.viewLock;
   }
   function updatePlay() {
     if (!ui.play) return;
@@ -154,7 +206,7 @@ export function createPlayer() {
     if (ui.shiftX) ui.shiftX.value = String(Math.round(st.align.dx * 100));
     if (ui.shiftY) ui.shiftY.value = String(Math.round(st.align.dy * 100));
   }
-  function pushAlign() {
+  function pushAlign(azDeg) {
     const v = st.v;
     if (!v.ready || !v.win || !v.win.__pro || typeof v.win.__pro.setAlign !== "function") return false;
     const b = st.clip && st.clip.box;
@@ -172,7 +224,7 @@ export function createPlayer() {
       footY: Math.max(0.02, Math.min(1.05, (oy + b.footY * bh) / h + st.align.dy)),
       cx: Math.max(0.02, Math.min(0.98, (ox + b.hipX * bw) / w + st.align.dx)),
       mirror: !!st.align.mirror,
-      azDeg: (st.dir && isFinite(st.dir.azDeg)) ? st.dir.azDeg : 0,
+      azDeg: (azDeg !== undefined && isFinite(azDeg)) ? azDeg : lockAzFor(st.dir).az,
       el: 0.10
     };
     try {
@@ -210,12 +262,22 @@ export function createPlayer() {
     const el = ui.dirBadge;
     if (!el) return;
     const d = st.dir;
-    if (!d || !d.ok) { el.textContent = "🧭 방향 자동 맞춤 —"; el.classList.add("low"); el.dataset.conf = "none"; return; }
+    const lk = lockAzFor(d);
+    const on = !!st.viewLock;
+    el.dataset.lock = on ? "1" : "0";
+    el.dataset.az = String(lk.az);
+    el.dataset.azDetected = (d && d.ok) ? String(d.azDeg) : "";
+    if (!d || !d.ok) {
+      el.textContent = on ? "🔒 시점 자동 잠금 —" : "🔓 시점 수동 회전 —";
+      el.classList.add("low"); el.dataset.conf = "none"; el.dataset.view = ""; el.dataset.flipped = "0";
+      return;
+    }
     // ‘좌우 반전’ = 자동 판정과 반대쪽(기본은 왼쪽을 향하면 반전으로 표기). 수동 반전을 누르면 그 반대가 된다.
     const flipped = (!!d.mirror) !== (!!st.align.mirror);
-    el.textContent = "🧭 방향 자동 맞춤 · " + d.viewLabel + " · " + (flipped ? "좌우 반전" : "좌우 일치");
+    el.textContent = (on
+      ? "🔒 시점 자동 잠금 · " + lk.label
+      : "🔓 시점 수동 회전 · " + d.viewLabel + " 방향") + " · " + (flipped ? "좌우 반전" : "좌우 일치");
     el.classList.toggle("low", d.conf === "low");
-    el.dataset.az = String(d.azDeg);
     el.dataset.view = d.viewKey;
     el.dataset.dir = d.dir;
     el.dataset.conf = d.conf;
@@ -224,16 +286,24 @@ export function createPlayer() {
   function applyDirection(opts) {
     const v = st.v, d = st.dir;
     updateDirBadge();
-    if (!d || !d.ok) return false;
-    if (!v.ready || !v.win || !v.win.__pro) return false;   // 뷰어 준비 완료(pollViewer) 뒤에 다시 호출된다
+    const ready = !!(v.ready && v.win && v.win.__pro);
+    if (!d || !d.ok) {
+      // 방향 판정이 없어도 잠금 토글이 켜져 있으면 현재 카메라 각도로 고정만 해 둔다.
+      if (ready && st.viewLock && typeof v.win.__pro.setViewLock === "function") { try { v.win.__pro.setViewLock({ on: true }); } catch (e) { /* ignore */ } }
+      return false;
+    }
+    if (!ready) return false;   // 뷰어 준비 완료(pollViewer) 뒤에 다시 호출된다
+    const lk = lockAzFor(d);    // 3.15: 촬영 방위각 → 45° 프리셋 az
     try {
+      const pr = v.win.__pro;
       if (st.mode === "overlay") {
-        pushAlign();
+        pushAlign(lk.az);
+        if (typeof pr.setViewLock === "function") pr.setViewLock({ on: !!st.viewLock, azDeg: lk.az });
       } else {
-        const pr = v.win.__pro;
         if (typeof pr.clearAlign === "function" && pr.alignCfg && pr.alignCfg()) pr.clearAlign();
-        if (typeof pr.setView === "function") pr.setView({ azDeg: d.azDeg, el: 0.10, zoom: 1, panX: 0, panY: 0 });
+        if (typeof pr.setView === "function") pr.setView({ azDeg: lk.az, el: 0.10, zoom: 1, panX: 0, panY: 0 });
         if (typeof pr.setMirror === "function") pr.setMirror(!!st.align.mirror);
+        if (typeof pr.setViewLock === "function") pr.setViewLock({ on: !!st.viewLock, azDeg: lk.az });
         syncViewer(st.p, true);
       }
       st.dirApplied = true;
@@ -678,7 +748,8 @@ export function createPlayer() {
       b.addEventListener("click", () => applyMode(b.getAttribute("data-mode")));
     });
   }
-  // 3.3: 겹쳐 보기·방향 맞춤 도구 — 방향 재맞춤 · 좌우 반전 · 초기화
+  // 3.3: 겹쳐 보기·방향 맞춤 도구 — 방향 재맞춤 · 좌우 반전 · 초기화 · 3.15 시점 자동 잠금
+  if (ui.viewLock) ui.viewLock.addEventListener("click", () => { setViewLock(); });
   if (ui.autoAlign) ui.autoAlign.addEventListener("click", () => { autoAlign(true); });
   if (ui.resetAlign) ui.resetAlign.addEventListener("click", () => { autoAlign(true); });
   if (ui.mirror) ui.mirror.addEventListener("click", () => {
@@ -774,16 +845,20 @@ export function createPlayer() {
     // 2026-12-23: 방향 자동 판정·적용 상태(검증용 읽기 전용)
     dir: () => {
       const d = st.dir;
+      const lk = lockAzFor(d);
       let vs = null;
       try { if (st.v.ready && st.v.win && st.v.win.__pro && st.v.win.__pro.state) vs = st.v.win.__pro.state(); } catch (e) { vs = null; }
       return {
         result: d ? Object.assign({}, d, { signals: Object.assign({}, d.signals) }) : null,
         applied: !!st.dirApplied, manualMirror: !!st.align.mirror, dirManual: !!st.dirManual,
         badge: ui.dirBadge ? ui.dirBadge.textContent : "",
-        viewer: vs ? { az: +(+vs.az).toFixed(2), camAzDeg: vs.camAzDeg, mirror: !!vs.mirror, align: !!vs.align, stroke: st.v.strokeId } : null
+        lock: !!st.viewLock, lockAz: lk.az, lockKey: lk.key, lockLabel: lk.label, lockSnapped: lk.snapped,
+        viewer: vs ? { az: +(+vs.az).toFixed(2), camAzDeg: vs.camAzDeg, mirror: !!vs.mirror, align: !!vs.align, stroke: st.v.strokeId,
+          viewLock: vs.viewLock || null } : null
       };
     },
     recomputeDir: () => { computeDir(); applyDirection(); return st.dir; },
+    setViewLock: (on) => setViewLock(on),
     // 2026-12-23: 임팩트 1탭 고정 · 미세 조정 · 단계 고정 워프 검증용
     anchorNow: () => anchorNow(),
     nudgeImpact: (d) => nudgeImpact(Number(d) || 0),

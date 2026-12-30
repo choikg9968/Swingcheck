@@ -1808,3 +1808,66 @@ html[data-wide] #resultSection{ grid-area:result; }
 html[data-wide] #historyCard{ grid-area:history; }
 html[data-wide] #aboutCard{ grid-area:about; }
 html[data-wide] #bootError{ grid-area:boot; }
+
+/* ══ 3.15: 시점 자동 잠금 토글 + 마이 탭 점수 추세 · 약점 드릴 ══ */
+.cmp-align-tools{ flex-wrap:wrap; }
+.cmp-align-tools .cmp-tool{ flex:1 1 70px; min-width:70px; }
+.cmp-lock-btn.on{ box-shadow:inset 0 0 0 1px var(--ball); }
+.cmp-dir-badge[data-lock="0"]{ color:var(--muted); }
+
+.my-trend-count{ margin-left:auto; font-size:.72rem; font-weight:800; color:var(--muted); white-space:nowrap; }
+#myTrend{ min-width:0; }
+.trend-empty{ text-align:center; padding:12px 6px 4px; }
+.trend-empty-ico{ font-size:2rem; line-height:1; margin-bottom:6px; }
+.trend-empty b{ display:block; font-size:.95rem; }
+.trend-empty p{ margin:5px auto 10px; max-width:34ch; font-size:.8rem; line-height:1.5; color:var(--muted); }
+.trend-empty-actions{ display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
+.trend-empty-actions button{ flex:1 1 130px; max-width:210px; margin-top:0; font-size:.86rem; padding:12px 8px; white-space:nowrap; }
+.trend-strokes{ margin-bottom:4px; }
+.trend-block{ margin-top:12px; padding-top:10px; border-top:1px solid var(--line); min-width:0; }
+.trend-strokes + .trend-block{ margin-top:6px; }
+.trend-head{ display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:4px; }
+.trend-head b{ font-size:.86rem; font-weight:800; color:var(--ink); }
+.trend-sub{ font-size:.7rem; color:var(--muted); }
+.trend-chips{ display:flex; flex-wrap:wrap; gap:5px; padding:2px 0 4px; margin:0 -2px; min-width:0; }
+.trend-chip{ flex:none; border:1px solid var(--line); background:var(--card); color:var(--muted); border-radius:999px; padding:5px 10px;
+  font-size:.72rem; font-weight:800; white-space:nowrap; cursor:pointer; }
+.trend-chip.on{ background:var(--court); border-color:var(--court); color:var(--ball); }
+.trend-chip:active{ transform:scale(.97); }
+.trend-chart{ width:100%; max-width:520px; margin:0 auto; min-width:0; }
+.trend-svg{ display:block; width:100%; height:auto; max-width:100%; }
+.tr-grid{ stroke:var(--line); stroke-width:1; }
+.tr-ytick,.tr-xtick{ font-family:"Barlow Condensed", Pretendard, system-ui, sans-serif; font-size:10px; fill:var(--muted); }
+.tr-val{ font-size:10px; font-weight:800; fill:var(--ink); paint-order:stroke; stroke:var(--card); stroke-width:2.5px; stroke-linejoin:round; }
+.tr-band{ fill:rgba(45,212,191,.16); }
+.tr-band-lbl{ font-size:9px; font-weight:700; fill:var(--muted); }
+.tr-line{ fill:none; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+.tr-dot{ stroke:var(--card); stroke-width:1.4; }
+.trend-note{ font-size:.74rem; line-height:1.45; color:var(--muted); margin:4px 0 0; }
+.trend-phases{ display:flex; flex-direction:column; gap:4px; margin-top:8px; }
+.trend-phase{ display:grid; grid-template-columns:78px minmax(0,1fr) 28px; align-items:center; gap:6px; font-size:.72rem; }
+.tp-name{ color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tp-bar{ height:7px; border-radius:999px; background:var(--chip); overflow:hidden; }
+.tp-bar i{ display:block; height:100%; border-radius:999px; background:var(--court); }
+.trend-phase.weak .tp-name{ color:var(--ink); font-weight:800; }
+.trend-phase.weak .tp-bar i{ background:#d97706; }
+.tp-val{ text-align:right; font-weight:800; color:var(--ink); }
+.trend-drill{ margin-top:12px; padding:10px 10px 8px; border-radius:14px; background:var(--page); border:1px solid var(--line); min-width:0; }
+.trend-drill-head{ display:flex; flex-direction:column; gap:2px; }
+.trend-drill-kicker{ font-size:.8rem; font-weight:800; color:var(--ink); }
+.trend-drill-phase{ font-size:.74rem; font-weight:800; color:var(--accent); }
+.trend-drill-val{ margin-top:5px; font-size:.8rem; color:var(--ink); display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.trend-drill-val .tag{ font-size:.68rem; }
+.trend-drill-of{ font-size:.68rem; color:var(--muted); font-weight:700; }
+.trend-drill-say{ margin:5px 0 0; font-size:.78rem; line-height:1.5; color:var(--muted); }
+.trend-drills{ margin:6px 0 0; padding-left:18px; display:flex; flex-direction:column; gap:6px; }
+.trend-drills li{ font-size:.78rem; }
+.trend-drills .drill-name{ font-weight:800; color:var(--ink); }
+.trend-drills .drill-how{ color:var(--muted); line-height:1.45; margin-top:1px; }
+.trend-drills .drill-meta{ display:flex; flex-direction:column; gap:2px; margin-top:3px; font-size:.72rem; }
+.trend-drills .drill-target{ font-weight:700; color:var(--accent); }
+.trend-drills .drill-check{ color:var(--muted); }
+.trend-drill-actions{ display:flex; flex-direction:column; gap:6px; margin-top:9px; }
+.trend-drill-actions .primary.trend-3d-btn{ width:100%; margin-top:0; padding:11px 10px; font-size:.8rem; white-space:normal; line-height:1.3; }
+.trend-yt-btn{ width:100%; text-align:center; font-size:.78rem; text-decoration:none; display:block; box-sizing:border-box; padding:10px 12px; }
+.trend-drill-note{ margin:6px 0 0; font-size:.68rem; line-height:1.4; color:var(--muted); }

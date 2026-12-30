@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>스윙 체크</title>
-<link rel="stylesheet" href="./style.css?v=3.14">
+<link rel="stylesheet" href="./style.css?v=3.15">
 <!-- PWA -->
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0b0f14">
@@ -203,6 +203,7 @@
         <div class="cmp-dirbar" id="cmpDirBar">
           <span class="cmp-dir-badge" id="cmpDirBadge" role="status" aria-live="polite">🧭 방향 자동 맞춤 —</span>
           <div class="cmp-ovrow cmp-align-tools" role="group" aria-label="방향 맞춤 도구">
+            <button type="button" class="cmp-tool cmp-lock-btn on" id="cmpViewLock" aria-pressed="true" title="촬영 각도에 맞춰 표준 3D 시점을 잠급니다 — 끄면 3D 화면을 끌어서 직접 돌릴 수 있어요">🔒 시점 잠금</button>
             <button type="button" class="cmp-tool" id="cmpAutoAlign" title="영상 방향을 다시 판별해 표준 3D를 맞춥니다">방향 재맞춤</button>
             <button type="button" class="cmp-tool" id="cmpMirror" aria-pressed="false" title="표준 3D 좌우 반전">좌우 반전</button>
             <button type="button" class="cmp-tool" id="cmpResetAlign" title="크기·위치·방향 초기화">초기화</button>
@@ -273,7 +274,7 @@
         <p class="cmp-help-line" id="cmpHelpLine">진행률 p로 두 화면이 함께 움직여요 · 3D는 끌어서 회전</p>
         <details class="cmp-help">
           <summary>도움말</summary>
-          <p class="tiny">두 화면은 스윙 진행률 p로 묶여 있어요. 어느 보기에서든 같은 국면에서 움직이고, 단계 칩을 누르면 두 화면이 함께 그 국면의 시작으로 갑니다. 표준 3D는 <b>표준 3D 7종 뷰어</b>(Tennis-MoCap 실측 모캡 · 서브 v4.3 · 스윙 v2.4.1)를 지금 고른 스윙에 맞춰 그대로 재생합니다 — <b>3D 화면을 손가락으로 끌면 시점이 돌아갑니다</b>. 내 영상은 기본으로 깨끗한 원본만 보여 주고, <b>보조선</b>을 누르면 얇은 관절 선·점만 얹습니다(상체가 불안정하면 그 부분은 그리지 않아요). 분석이 끝나면 영상 속 선수의 몸 방향을 읽어 표준 3D의 시점(우측면·정면·좌측면·후면·대각선)과 좌우를 자동으로 맞춥니다 — <b>방향 재맞춤·좌우 반전·초기화</b>로 언제든 덮어쓸 수 있어요. <b>겹쳐 보기</b>는 선수에 맞춰 자동 정렬되고, 크기·위치를 직접 맞출 수 있어요.</p>
+          <p class="tiny">두 화면은 스윙 진행률 p로 묶여 있어요. 어느 보기에서든 같은 국면에서 움직이고, 단계 칩을 누르면 두 화면이 함께 그 국면의 시작으로 갑니다. 표준 3D는 <b>표준 3D 9종 뷰어</b>(Tennis-MoCap 실측 모캡 · 서브 v4.3 · 스윙 v2.4.1 · 슬라이스 2종 v1.0)를 지금 고른 스윙에 맞춰 그대로 재생합니다. 분석이 끝나면 영상 속 선수의 몸 방향을 읽어 <b>시점 자동 잠금</b>이 표준 3D 카메라를 촬영 각도 프리셋(우측면 0°·대각 45°·정면 90°·좌측면 180°·후면 270°)에 맞춰 고정합니다 — <b>🔒 시점 잠금</b>을 끄면 3D 화면을 손가락으로 끌어 자유롭게 돌릴 수 있고, <b>방향 재맞춤·좌우 반전·초기화</b>로 언제든 덮어쓸 수 있어요. 내 영상은 기본으로 깨끗한 원본만 보여 주고, <b>보조선</b>을 누르면 얇은 관절 선·점만 얹습니다(상체가 불안정하면 그 부분은 그리지 않아요). <b>겹쳐 보기</b>는 선수에 맞춰 자동 정렬되고, <b>겹침 농도</b> 슬라이더로 표준 3D의 불투명도를 바꿀 수 있으며 크기·위치를 직접 맞출 수 있어요.</p>
         </details>
         <p class="conf low" id="cmpConf" hidden></p>
       </div>
@@ -838,6 +839,10 @@
       <div class="card-head"><h2>내 분석 기록</h2><button type="button" class="ghost small" id="myRecordsClear" hidden>기록 지우기</button></div>
       <div id="myRecords"></div>
     </section>
+    <section class="card my-card" id="myTrendCard">
+      <div class="card-head"><h2>점수 추세 · 약점 드릴</h2><span class="my-trend-count" id="myTrendCount"></span></div>
+      <div id="myTrend"></div>
+    </section>
     <section class="card my-card" id="myFavCard">
       <div class="card-head"><h2>즐겨찾기</h2></div>
       <div class="courts-scope" id="myFavScope"><div id="ctFavs"></div></div>
@@ -856,7 +861,7 @@
           <button type="button" class="primary danger" id="myResetGo">초기화</button>
         </div>
       </div>
-      <p class="tiny" id="myVersion">SwingCheck 3.14 · Tennis-MoCap CC BY-SA 3.0</p>
+      <p class="tiny" id="myVersion">SwingCheck 3.15 · Tennis-MoCap CC BY-SA 3.0</p>
       <p class="tiny">모션 출처: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 인체 모델: CC0 53-bone rig · 3D 엔진: three.js r164 (MIT) · 영상·기록은 기기 밖으로 나가지 않아요 · 첫 모델 로드·카카오맵은 인터넷 필요</p>
     </section>
   </section>
@@ -873,7 +878,7 @@
 <section id="serve3dView" class="serve3d-view" role="dialog" aria-modal="true" aria-label="표준 3D 9종 뷰어" hidden>
   <div class="s3d-head">
     <button type="button" id="serve3dBack" class="s3d-back" aria-label="뒤로">‹ 뒤로</button>
-    <b class="s3d-title">표준 3D 9종 <span class="s3d-ver">v3.14</span></b>
+    <b class="s3d-title">표준 3D 9종 <span class="s3d-ver">v3.15</span></b>
     <span class="s3d-meta">서브 v4.3 · 스윙 v2.4.1 · 슬라이스 v1.0 · 스플릿스텝</span>
   </div>
   <div class="s3d-frame-wrap">
@@ -899,10 +904,10 @@
 
 <div class="v30-toast" id="v30Toast" role="status" aria-live="polite" hidden></div>
 
-<script type="module" src="./js/app.js?v=3.14"></script>
-<script type="module" src="./js/courts.js?v=3.14"></script>
-<script type="module" src="./js/match_ui.js?v=3.14"></script>
-<script type="module" src="./js/v30.js?v=3.14"></script>
-<script type="module" src="./js/feedback.js?v=3.14"></script>
+<script type="module" src="./js/app.js?v=3.15"></script>
+<script type="module" src="./js/courts.js?v=3.15"></script>
+<script type="module" src="./js/match_ui.js?v=3.15"></script>
+<script type="module" src="./js/v30.js?v=3.15"></script>
+<script type="module" src="./js/feedback.js?v=3.15"></script>
 </body>
 </html>

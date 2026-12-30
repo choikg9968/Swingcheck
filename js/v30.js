@@ -4,6 +4,7 @@
 //  · 예약 확정 카드: 코트 상세 "예약했나요? 내 예약에 저장" → localStorage → 카드 + 카톡 공유 → 마이 탭 목록
 //  · 오프라인 100%: 예약·공유는 로컬 저장 + 기존 ACTION_SEND 브리지(SwingShare) 재사용
 import { listRecords, listMatchRecords, clearRecords } from "./store.js";
+import { renderMyTrend } from "./trend.js";   // 3.15: 마이 탭 점수 추세 그래프 · 약점 드릴 처방
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? "" : s)
@@ -137,13 +138,46 @@ function scrollToEl(id) {
 }
 
 // ── v3.1 3D 서브 뷰어 (serve-3d-pro 오프라인 통합) ──────────────────────────
-function openServe3d() {
+const S3D_URL = "./serve3d/index.html?inapp=1&v=3.15";   // 3.14: 앱 안에서는 국문 푸터가 크레딧 — iframe 영문 크레딧 숨김(inapp)
+
+// 3.15: 마이 탭 약점 드릴 — 이미 열린 3D 뷰어에 계획(동작·시점·단계·배속)을 적용한다.
+function applyPlanToServe3d(plan) {
+  const f = document.getElementById("serve3dFrame");
+  if (!f || !plan) return false;
+  let w = null; try { w = f.contentWindow; } catch (e) { w = null; }
+  if (!w || !w.__pro || !w.__pro.ready()) return false;
+  const pr = w.__pro;
+  try {
+    const finish = () => {
+      try {
+        if (plan.preset && typeof pr.setPreset === "function") pr.setPreset(plan.preset);
+        if (plan.stageKey && typeof pr.gotoStageKey === "function") pr.gotoStageKey(plan.stageKey);
+        if (plan.speed && typeof pr.setSpeed === "function") pr.setSpeed(parseFloat(plan.speed));
+        if (typeof pr.setSlowmo === "function") pr.setSlowmo(!!plan.slowmo);
+        if (typeof pr.play === "function") pr.play(plan.play !== false);
+      } catch (e) { /* ignore */ }
+    };
+    if (plan.stroke && pr.stroke && pr.stroke() !== plan.stroke) {
+      Promise.resolve(pr.setStroke(plan.stroke)).then(finish).catch(() => {});
+    } else finish();
+    return true;
+  } catch (e) { return false; }
+}
+
+function openServe3d(plan) {
+  // 직접 핸들러(homeSampleBtn 등)는 이벤트 객체가 들어오고, 드릴 바로가기는 계획 객체가 들어온다.
+  const p = (plan && typeof plan === "object" && plan.stroke) ? plan : null;
   const v = document.getElementById("serve3dView");
   const f = document.getElementById("serve3dFrame");
   if (!v) return;
   if (f && !state.serve3dLoaded) {
-    f.src = "./serve3d/index.html?inapp=1&v=3.14";   // 3.14: 앱 안에서는 국문 푸터가 크레딧 — iframe 영문 크레딧 숨김(inapp)
+    f.src = p ? ("./serve3d/index.html" + (p.query || "?inapp=1&v=3.15&stroke=" + encodeURIComponent(p.stroke))) : S3D_URL;
     state.serve3dLoaded = true;
+  } else if (f && p) {
+    if (!applyPlanToServe3d(p)) {
+      let tries = 0;
+      const t = setInterval(() => { tries++; if (applyPlanToServe3d(p) || tries > 150) clearInterval(t); }, 100);
+    }
   }
   v.hidden = false;
   document.body.classList.add("s3d-open");
@@ -314,6 +348,8 @@ function renderMyRecords() {
   el.innerHTML = h;
   const sb = document.getElementById("mySampleBtn");
   if (sb) sb.addEventListener("click", openServe3d);
+  // 3.15: 점수 추세 그래프 · 약점 드릴 처방
+  renderMyTrend();
 }
 
 // ── 마이: 즐겨찾기 (#ctFavs 는 courts.js renderFavs() 가 그린다) ──────────────
@@ -582,6 +618,21 @@ function bind() {
   document.addEventListener("click", (e) => {
     const tgt = e.target;
     if (!tgt || !tgt.closest) return;
+    // 3.15: 마이 탭 약점 드릴 — 3D 프리셋 바로가기 · 분석하러 가기 · 샘플 3D
+    const d3 = tgt.closest("[data-drill-3d]");
+    if (d3) {
+      e.preventDefault();
+      openServe3d({
+        stroke: d3.getAttribute("data-stroke"), preset: d3.getAttribute("data-preset"), stageKey: d3.getAttribute("data-stage"),
+        speed: d3.getAttribute("data-speed"), slowmo: d3.getAttribute("data-slowmo") === "1",
+        query: d3.getAttribute("data-query") || ""
+      });
+      return;
+    }
+    if (tgt.closest("[data-trend-go]")) {
+      e.preventDefault(); showMainTab("analyze"); showAnalyzeSeg("swing"); setTimeout(() => scrollToEl("setupCard"), 60); return;
+    }
+    if (tgt.closest("[data-trend-sample]")) { e.preventDefault(); openServe3d(); return; }
     // 예약했나요? 내 예약에 저장
     const saveBtn = tgt.closest("[data-book-save]");
     if (saveBtn) {
@@ -652,7 +703,7 @@ window.__v30 = {
     serve3dLoaded: state.serve3dLoaded,
     homeCourtPick: homeCourtPick, homeCoachPick: homeCoachPick
   }),
-  showMainTab, showAnalyzeSeg, openServe3d, closeServe3d,
+  showMainTab, showAnalyzeSeg, openServe3d, closeServe3d, applyPlanToServe3d,
   bookings: () => loadBookings(),
   bookingKey: BOOKING_KEY,
   buildBookingShareText,
