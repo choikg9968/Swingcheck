@@ -173,7 +173,7 @@ function ensureWeather(force) {
   if (!force && (wx.status === "loading" || wx.status === "ok" || wx.status === "error")) return;
   if (!force) {
     const c = readWxCache(key);
-    if (c) { wx.status = "ok"; wx.data = c.data; wx.fetchedAt = Number(c.fetchedAt); wx.fromCache = true; wx.error = ""; return; }
+    if (c) { wx.status = "ok"; wx.data = c.data; wx.fetchedAt = Number(c.fetchedAt); wx.fromCache = true; wx.error = ""; notifyWeather(); return; }
   }
   wx.status = "loading"; wx.data = null; wx.error = ""; wx.fromCache = false;
   const seq = ++wxReqSeq;
@@ -188,11 +188,18 @@ function ensureWeather(force) {
     wx.status = "ok"; wx.data = j; wx.fetchedAt = Date.now(); wx.fromCache = false; wx.error = "";
     writeWxCache(myKey, j, wx.fetchedAt);
     if (state.tab === "courts") renderCourtsPanel(); else renderBookingBar();
+    notifyWeather();
   }).catch((err) => {
     if (wx.key !== myKey || seq !== wxReqSeq) return;
     wx.status = "error"; wx.data = null; wx.fetchedAt = 0; wx.fromCache = false; wx.error = String((err && err.message) || err);
     if (state.tab === "courts") renderCourtsPanel(); else renderBookingBar();
+    notifyWeather();
   });
+}
+// 3.14: 날씨 상태가 바뀔 때마다(로딩→ok/error·캐시 적중) 홈 탭 카드도 같은 최신 상태로 다시 그린다 —
+//       홈이 먼저 그려진 뒤 '날씨 미확인(오프라인)'으로 굳던 불일치 해소.
+function notifyWeather() {
+  try { window.dispatchEvent(new CustomEvent("swingcheck:weather", { detail: wxSlot() })); } catch (e) { /* ignore */ }
 }
 
 // ── 2.9: 예약 오픈일 계산 · 공공/민간 액션 · 오픈 알림 메모 ────────────────
@@ -3296,6 +3303,7 @@ window.__courtsTest = {
   },
   wxSlot: () => wxSlot(),
   wxRaw: () => ({ key: wx.key, status: wx.status, error: wx.error, fetchedAt: wx.fetchedAt, fromCache: wx.fromCache }),
+  ensureWeather: (force) => { ensureWeather(!!force); return wxSlot(); },
   retryWeather: () => { ensureWeather(true); renderBookingBar(); },
   findPlaceHub: (q) => findPlaceHub(q),
   placeHubs: () => PLACE_HUBS.map((h) => Object.assign({}, h)),

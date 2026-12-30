@@ -427,6 +427,8 @@ export function buildSplineMotion(meta, buf) {
 
   // ── 3.13: 공 궤적(임팩트 전·후) — meta.ball.path 가 있으면 9종 전부 이것을 쓴다 ──
   //   path.in / path.out: [[t_rel_s, x, y, z], ...] (임팩트 기준 상대시간 · rig 단위) · bounce: [t_rel, x, y, z]
+  //   3.14: 노트 사이 보간을 선형 → 비균일 Catmull-Rom 3차(Hermite) 로 교체 — 0.08× 슬로모션에서 공 궤적의 방향 꺾임 제거.
+  //         제어점(노트)은 그대로 지나므로 노트 위치·타이밍은 동일하고 노트 사이만 C¹ 로 매끄럽다.
   let bouncePt = null, ballPathInfo = null;
   if (meta.ball && meta.ball.path && Array.isArray(meta.ball.path.out)) {
     const bp = meta.ball.path;
@@ -434,12 +436,26 @@ export function buildSplineMotion(meta, buf) {
     const mkSampler = (arr) => {
       if (!arr || arr.length < 2) return null;
       const ts = arr.map(q => q[0]);
+      const n = arr.length;
       const at = (t) => {
         if (t < ts[0] || t > ts[ts.length - 1]) return null;
         let lo = 0, hi = ts.length - 1;
         while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ts[mid] <= t) lo = mid; else hi = mid; }
-        const u = (t - ts[lo]) / ((ts[hi] - ts[lo]) || 1e-9);
-        return [arr[lo][1] + (arr[hi][1] - arr[lo][1]) * u, arr[lo][2] + (arr[hi][2] - arr[lo][2]) * u, arr[lo][3] + (arr[hi][3] - arr[lo][3]) * u];
+        const t0 = ts[lo], t1 = ts[hi], h = (t1 - t0) || 1e-9, u = (t - t0) / h;
+        const u2 = u * u, u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+        // Catmull-Rom 접선 m_i = (P_{i+1} − P_{i−1}) / (t_{i+1} − t_{i−1}); 양 끝은 한쪽 차분.
+        const hasM = lo > 0, hasN = hi < n - 1;
+        const dtM = hasM ? (ts[lo + 1] - ts[lo - 1]) : h;
+        const dtN = hasN ? (ts[hi + 1] - ts[hi - 1]) : h;
+        const out = [0, 0, 0];
+        for (let c = 1; c <= 3; c++) {
+          const p0 = arr[lo][c], p1 = arr[hi][c];
+          const m0 = hasM ? (arr[lo + 1][c] - arr[lo - 1][c]) / dtM : (p1 - p0) / h;
+          const m1 = hasN ? (arr[hi + 1][c] - arr[hi - 1][c]) / dtN : (p1 - p0) / h;
+          out[c - 1] = h00 * p0 + h10 * h * m0 + h01 * p1 + h11 * h * m1;
+        }
+        return out;
       };
       return { at, t0: ts[0], t1: ts[ts.length - 1], first: arr[0].slice(1), last: arr[arr.length - 1].slice(1) };
     };

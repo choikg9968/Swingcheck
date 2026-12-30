@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>스윙 체크</title>
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=3.14">
 <!-- PWA -->
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0b0f14">
@@ -67,7 +67,7 @@
       <div class="card-head">
         <h2>표준 3D 9종 <span class="pill synth">서브 v4.3 · 스윙 6종 v2.4.1 · 슬라이스 2종 v1.0</span></h2>
       </div>
-      <p class="note">3D 표준 9종 뷰어 — 실측 광학 모캡(Tennis-MoCap, CC BY-SA 3.0 · 100Hz) 기반 7종(서브 v4.3: 준비 → 토스 → 트로피 → 드롭 → 임팩트 → 마무리 + 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.4.1: 스플릿스텝 → 테이크백 → … → 마무리) + <b>포핸드·백핸드 슬라이스 v1.0</b>(투어 프로 표준 생체역학 기반 합성 — 실제 슬라이스 모캡 없음) · <b>공 궤적(임팩트 전 청록 점선 · 임팩트 후 앰버 실선)</b> · <b>라켓 궤적 리본</b> · C² 연속 스플라인 · 180° 셔터 모션블러 · 0.15×/0.25×/0.5×/1.0× 배속 · 4~5단계 점프 · 측면 0°/대각 45°/정면 90°/후면 180° + 360° 회전 · 라켓 6DoF.</p>
+      <p class="note">3D 표준 9종 뷰어 — 실측 광학 모캡(Tennis-MoCap, CC BY-SA 3.0 · 100Hz) 기반 7종(서브 v4.3: 준비 → 토스 → 트로피 → 드롭 → 임팩트 → 마무리 + 포핸드 · 투핸드 백 · 원핸드 백 · 포핸드 발리 · 백핸드 발리 · 스매시 v2.4.1: 스플릿스텝 → 테이크백 → … → 마무리) + <b>포핸드·백핸드 슬라이스 v1.0</b>(투어 프로 표준 생체역학 기반 합성 — 실제 슬라이스 모캡 없음) · <b>공 궤적(임팩트 전 청록 점선 · 임팩트 후 앰버 실선)</b> · <b>라켓 궤적 리본</b> · C² 연속 스플라인 · 180° 셔터 모션블러 · 배속 0.08×~1.0×(0.15×/0.25×/0.5×/1.0× + 0.08× 임팩트 슬로모) · 4~5단계 점프 · 시점 프리셋 6종(측면 0°/대각 45°/정면 90°/후면 180° · 궤적넓게 · 집중 보기) + 360° 회전 · 라켓 6DoF.</p>
       <div class="std3d-actions">
         <button type="button" class="primary std3d-open-btn" id="std3dOpenBtn">9종 3D 표준 뷰어 열기 ▶</button>
       </div>
@@ -238,7 +238,7 @@
           <figure class="cmp-pane std">
             <figcaption>표준 3D <span class="cmp-dot std" aria-hidden="true"></span><span class="cmp-std-label" id="std3dLabel"></span></figcaption>
             <div class="cmp-box" id="stdBox">
-              <iframe id="cmp3dFrame" class="cmp3d-frame" title="표준 3D 7종 뷰어 — 현재 스윙 (Tennis-MoCap 100Hz)" loading="lazy"></iframe>
+              <iframe id="cmp3dFrame" class="cmp3d-frame" title="표준 3D 9종 뷰어 — 현재 스윙 (Tennis-MoCap 100Hz)" loading="lazy"></iframe>
             </div>
           </figure>
         </div>
@@ -856,7 +856,7 @@
           <button type="button" class="primary danger" id="myResetGo">초기화</button>
         </div>
       </div>
-      <p class="tiny" id="myVersion">SwingCheck 3.13.1 · Tennis-MoCap CC BY-SA 3.0</p>
+      <p class="tiny" id="myVersion">SwingCheck 3.14 · Tennis-MoCap CC BY-SA 3.0</p>
       <p class="tiny">모션 출처: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 인체 모델: CC0 53-bone rig · 3D 엔진: three.js r164 (MIT) · 영상·기록은 기기 밖으로 나가지 않아요 · 첫 모델 로드·카카오맵은 인터넷 필요</p>
     </section>
   </section>
@@ -873,7 +873,7 @@
 <section id="serve3dView" class="serve3d-view" role="dialog" aria-modal="true" aria-label="표준 3D 9종 뷰어" hidden>
   <div class="s3d-head">
     <button type="button" id="serve3dBack" class="s3d-back" aria-label="뒤로">‹ 뒤로</button>
-    <b class="s3d-title">표준 3D 9종 <span class="s3d-ver">v3.13.1</span></b>
+    <b class="s3d-title">표준 3D 9종 <span class="s3d-ver">v3.14</span></b>
     <span class="s3d-meta">서브 v4.3 · 스윙 v2.4.1 · 슬라이스 v1.0 · 스플릿스텝</span>
   </div>
   <div class="s3d-frame-wrap">
@@ -899,10 +899,10 @@
 
 <div class="v30-toast" id="v30Toast" role="status" aria-live="polite" hidden></div>
 
-<script type="module" src="./js/app.js"></script>
-<script type="module" src="./js/courts.js"></script>
-<script type="module" src="./js/match_ui.js"></script>
-<script type="module" src="./js/v30.js"></script>
-<script type="module" src="./js/feedback.js"></script>
+<script type="module" src="./js/app.js?v=3.14"></script>
+<script type="module" src="./js/courts.js?v=3.14"></script>
+<script type="module" src="./js/match_ui.js?v=3.14"></script>
+<script type="module" src="./js/v30.js?v=3.14"></script>
+<script type="module" src="./js/feedback.js?v=3.14"></script>
 </body>
 </html>

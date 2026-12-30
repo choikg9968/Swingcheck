@@ -1763,3 +1763,48 @@ body.s3d-open{ overflow: hidden; }
 .ref-yt-btn[hidden]{ display:none; }
 .ref-yt-inline{ margin-left:auto; padding:5px 10px; font-size:11.5px; }
 .stroke-btn[data-stroke="fhs"] .stroke-ico, .stroke-btn[data-stroke="bhs"] .stroke-ico{ color:#38bdf8; }
+
+
+/* ══ 3.14: 데스크톱(data-wide ≥760px) 레이아웃 — 분석 탭 2단 채움 + 하단 바가 버튼·각주를 가리지 않게 앱 셸 내부 스크롤 ══ */
+html[data-wide] body{ overflow:hidden; }
+html[data-wide] .app{
+  max-width:1060px; height:100vh; padding:22px 24px 0; display:flex; flex-direction:column; gap:10px; overflow:hidden;
+}
+html[data-wide] .app > section[role="tabpanel"]{
+  flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:0 6px 20px 0; scrollbar-gutter:stable;
+}
+html[data-wide] .tabbar{
+  position:static; left:auto; bottom:auto; transform:none; flex:none; width:100%; max-width:560px; margin:0 auto;
+  border-radius:16px 16px 0 0;
+}
+/* 분석 › 스윙: 결과 전에는 2열 균등 배치(우측 절반 공백 해소), 결과가 있으면 좌 340px + 우 결과 */
+html[data-wide] #swingMain{
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  grid-template-areas:
+    "std3d setup"
+    "error setup"
+    "detect setup"
+    "about setup"
+    "history setup"
+    "boot setup";
+  align-items:start; gap:16px;
+}
+html[data-wide] #swingMain.has-result{
+  grid-template-columns:minmax(300px,340px) minmax(0,1fr);
+  grid-template-areas:
+    "std3d result"
+    "setup result"
+    "error result"
+    "detect result"
+    "history result"
+    "about result"
+    "boot result";
+}
+html[data-wide] #std3dCard{ grid-area:std3d; }
+html[data-wide] #setupCard{ grid-area:setup; }
+html[data-wide] #errorCard{ grid-area:error; }
+html[data-wide] #detectBlock{ grid-area:detect; }
+html[data-wide] #resultSection{ grid-area:result; }
+html[data-wide] #historyCard{ grid-area:history; }
+html[data-wide] #aboutCard{ grid-area:about; }
+html[data-wide] #bootError{ grid-area:boot; }

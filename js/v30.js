@@ -105,6 +105,9 @@ function showMainTab(name) {
     if (ct && ct.renderMap) setTimeout(() => { try { ct.renderMap(); } catch (e) { /* ignore */ } }, 0);
   }
   try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+  // 3.14: 데스크톱 앱 셸은 탭 패널이 자체 스크롤 컨테이너 — 탭을 바꾸면 맨 위로.
+  const cur = document.getElementById(TAB_VIEW[name]);
+  if (cur) { try { cur.scrollTop = 0; } catch (e) { /* ignore */ } }
   setTimeout(() => { try { window.dispatchEvent(new Event("resize")); } catch (e) { /* ignore */ } }, 0);
 }
 
@@ -123,6 +126,7 @@ function showAnalyzeSeg(seg) {
   if (bs) { bs.setAttribute("aria-selected", seg === "swing" ? "true" : "false"); bs.classList.toggle("on", seg === "swing"); }
   if (bm) { bm.setAttribute("aria-selected", seg === "match" ? "true" : "false"); bm.classList.toggle("on", seg === "match"); }
   try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+  const av = document.getElementById("analyzeView"); if (av) { try { av.scrollTop = 0; } catch (e) { /* ignore */ } }
   setTimeout(() => { try { window.dispatchEvent(new Event("resize")); } catch (e) { /* ignore */ } }, 0);
 }
 
@@ -138,7 +142,7 @@ function openServe3d() {
   const f = document.getElementById("serve3dFrame");
   if (!v) return;
   if (f && !state.serve3dLoaded) {
-    f.src = "./serve3d/index.html";
+    f.src = "./serve3d/index.html?inapp=1&v=3.14";   // 3.14: 앱 안에서는 국문 푸터가 크레딧 — iframe 영문 크레딧 숨김(inapp)
     state.serve3dLoaded = true;
   }
   v.hidden = false;
@@ -215,17 +219,20 @@ async function renderHomeCourt() {
     return;
   }
   // 다가오는 오픈일이 없으면 날씨 좋은 코트 1곳
+  // 3.14: 홈·코트 탭이 같은 날씨 상태를 공유한다 — 홈이 먼저 그려져도 '확인 중'으로 표시하고,
+  //       조회가 끝나면(swingcheck:weather 이벤트) 이 카드를 다시 그린다. 실패/범위 밖일 때만 정직한 오프라인 폴백.
   let w = null;
-  try { w = ct.state().weather; } catch (e) { w = null; }
+  try { if (ct.ensureWeather) ct.ensureWeather(false); w = ct.state().weather; } catch (e) { w = null; }
   const warn = !!(w && w.warn);
   let pick = null;
   if (warn) pick = data.courts.find((c) => c.kind !== "shop" && c.type === "indoor");
   if (!pick) pick = data.courts.find((c) => c.kind !== "shop");
   if (!pick) return;
   homeCourtPick = { kind: "weather", id: pick.id, useStr: ymd(now) };
-  const wline = (w && w.status === "ok")
-    ? (warn ? "☔ 우천/강풍 · 실내 코트 추천" : "🌤 " + w.temp + "°C · 강수 " + w.precip + "% · 바람 " + w.wind + "km/h")
-    : "날씨 미확인 (오프라인)";
+  let wline;
+  if (w && w.status === "ok") wline = (warn ? "☔ 우천/강풍 · 실내 코트 추천" : "🌤 " + w.temp + "°C · 강수 " + w.precip + "% · 바람 " + w.wind + "km/h");
+  else if (w && (w.status === "loading" || w.status === "idle")) wline = "🌤 날씨 확인 중…";
+  else wline = "날씨 미확인 (오프라인)";
   card.dataset.pick = "weather";
   card.innerHTML = '<span class="hm-kicker">📅 이번 주 코트</span>' +
     '<b class="hm-title">' + esc(pick.name) + '</b>' +
@@ -622,6 +629,15 @@ window.__v30BeforeOpenDetail = function (id) {
 
 function init() {
   bind();
+  // 3.14: 날씨가 도착하면 홈 탭 '이번 주 코트' 카드를 같은 상태로 다시 그린다 (홈↔코트 탭 불일치 해소)
+  window.addEventListener("swingcheck:weather", () => { if (state.tab === "home") { try { renderHomeCourt(); } catch (e) { /* ignore */ } } });
+  // 3.14: 데스크톱 분석 탭 2단 레이아웃 — 결과 섹션 표시 여부에 따라 #swingMain 클래스(has-result) 동기화
+  const rs = document.getElementById("resultSection"), sm = document.getElementById("swingMain");
+  const syncResultLayout = () => { if (sm && rs) sm.classList.toggle("has-result", !rs.hidden); };
+  if (rs && sm) {
+    try { new MutationObserver(syncResultLayout).observe(rs, { attributes: true, attributeFilter: ["hidden"] }); } catch (e) { /* ignore */ }
+    syncResultLayout();
+  }
   showMainTab(state.tab);
   showAnalyzeSeg(state.anSeg);
 }

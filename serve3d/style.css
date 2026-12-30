@@ -270,3 +270,24 @@ body.focus #overlaySvg, body.focus #labels, body.focus .callout, body.focus #vig
 html.embed #ballLegend { left:8px; bottom:8px; font-size:9.5px; padding:5px 7px; max-width:62%; }
 html.embed #ballLegend .bl-row { display:none; }
 html.embed #refRow { display:none; }
+
+
+/* ── 3.14: 메인 앱 iframe(inapp) — 영문 크레딧은 국문 푸터와 중복돼 숨긴다 ── */
+html.inapp #credit { display: none !important; }
+
+/* ── 3.14: WebGL 미지원/실패 시 2D Canvas 스켈레톤 폴백 ── */
+body.fb2d #strokes, body.fb2d #hud, body.fb2d #angles, body.fb2d #dock, body.fb2d #ballLegend,
+body.fb2d #overlaySvg, body.fb2d #labels, body.fb2d #vignette, body.fb2d #credit, body.fb2d #focusExit { display: none !important; }
+#fb2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; }
+#fbUi {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 8;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(5,7,11,0) 0%, rgba(5,7,11,.82) 45%, rgba(5,7,11,.95) 100%);
+}
+#fbUi #fbNote { margin: 0; font-size: 11.5px; line-height: 1.4; color: rgba(232,240,250,.86); word-break: keep-all; }
+#fbUi #fbPlay {
+  flex: none; width: 44px; height: 44px; border-radius: 50%; border: none; background: var(--lime); color: #0b0e04;
+  font-size: 14px; font-weight: 900; cursor: pointer; display: grid; place-items: center; box-shadow: 0 0 14px rgba(204,255,0,.4);
+}
+html.embed #fbUi #fbNote { font-size: 10px; }

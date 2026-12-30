@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>테니스 3D 표준 9종 — 서브 v4.3(준비) · 스윙 6종 v2.4.1(스플릿스텝) · 슬라이스 2종 v1.0(합성) · C² 연속 스플라인 · 180° 셔터 모션블러</title>
-<script>try{var q=new URLSearchParams(location.search);if(q.get("embed")){document.documentElement.classList.add("embed");if(q.get("bg")==="clear")document.documentElement.classList.add("embed-clear");}}catch(e){}</script>
-<link rel="stylesheet" href="./style.css">
+<script>try{var q=new URLSearchParams(location.search);if(q.get("embed")){document.documentElement.classList.add("embed");if(q.get("bg")==="clear")document.documentElement.classList.add("embed-clear");}/* 3.14: 메인 앱 iframe 안에서는 국문 푸터가 크레딧을 담당 — 영문 #credit 숨김 */if(q.get("inapp")||window.self!==window.top)document.documentElement.classList.add("inapp");}catch(e){}</script>
+<link rel="stylesheet" href="./style.css?v=3.14">
 </head>
 <body>
 <div id="app">
@@ -100,13 +100,13 @@
         <button type="button" id="shutterBtn" class="on" title="180° 셔터 모션블러 (배속에 따라 자동: 0.15×·0.25× 선명 → 0.5× 4× → 1.0× 14× 서브프레임 블렌드)" aria-label="셔터 모션블러">◉ 180°</button>
       </div>
     </div>
-    <div id="hint">드래그로 360° 회전 <span class="sep">·</span> 시점 프리셋 4종 <span class="sep">·</span> 배속 0.15–1.0× (1.0× = 180° 셔터 블러 자동) <span class="sep">·</span> 0.01 ms 서브프레임 스크럽 (Shift+←/→ 1 ms)</div>
+    <div id="hint">드래그로 360° 회전 <span class="sep">·</span> 시점 프리셋 6종 <span class="sep">·</span> 배속 0.08×~1.0× (0.08× = 임팩트 슬로모) <span class="sep">·</span> 0.01 ms 서브프레임 스크럽 (Shift+←/→ 1 ms)</div>
   </footer>
 
   <div id="cleanBadge" aria-hidden="true"></div>
   <div id="loading"><span class="spin"></span><span id="loadingText">3D 모델 불러오는 중…</span></div>
   <div id="credit">Body: CC0 53-bone rig · Motion: Tennis-MoCap (OptiTrack 100Hz BVH, CC BY-SA 3.0) · 서브 v4.3 + 포핸드·투핸드 백·원핸드 백·포핸드 발리·백핸드 발리·스매시 v2.4.1(스플릿스텝) · 포핸드·백핸드 슬라이스 v1.0(실제 슬라이스 모캡 없음 — 투어 프로 표준 생체역학 기반 합성) · C² natural cubic spline live · 180° shutter motion blur · three.js r164 · 첫 로드 시 인터넷 필요</div>
 </div>
-<script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/app.js?v=3.14"></script>
 </body>
 </html>

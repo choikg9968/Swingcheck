@@ -29,19 +29,24 @@ function midW(a, b) { return v3((a.x + b.x) / 2, (a.y + b.y) / 2, ((a.z || 0) + 
 // solveTwoBoneIK: shoulder 고정, target(이미 reach 안으로 clamp된 점)까지 L1(위팔)·L2(전완)로 풀고
 // 팔꿈치 위치를 돌려준다. pole 은 팔꿈치가 향할 방향(축에 수직인 성분만 사용).
 //   cos(어깨각) = (L1² + d² − L2²) / (2·L1·d)  →  elbow = sho + dir·(L1·cosA) + pole⊥·(L1·sinA)
+// 3.14: 매 프레임 호출되는 IK — 모듈 스코프 임시 벡터 재사용 (호출부가 반환값을 즉시 소비)
+const _ikDelta = new THREE.Vector3(), _ikP = new THREE.Vector3();
+const _ikRes = { elbow: new THREE.Vector3(), dir: new THREE.Vector3(), d: 0 };
 export function solveTwoBoneIK(sho, target, L1, L2, pole) {
-  const delta = target.clone().sub(sho);
+  const delta = _ikDelta.copy(target).sub(sho);
   const d = Math.max(1e-9, delta.length());
-  const dir = delta.clone().divideScalar(d);
+  const dir = _ikRes.dir.copy(delta).divideScalar(d);
   const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
   const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
-  const p = pole.clone().addScaledVector(dir, -pole.dot(dir));
+  const p = _ikP.copy(pole).addScaledVector(dir, -pole.dot(dir));
   if (p.lengthSq() < 1e-10) {
     p.set(0, -1, 0).addScaledVector(dir, dir.y);
     if (p.lengthSq() < 1e-10) { p.set(1, 0, 0); p.addScaledVector(dir, -dir.x); }
   }
   p.normalize();
-  return { elbow: sho.clone().addScaledVector(dir, L1 * cosA).addScaledVector(p, L1 * sinA), dir, d };
+  _ikRes.elbow.copy(sho).addScaledVector(dir, L1 * cosA).addScaledVector(p, L1 * sinA);
+  _ikRes.d = d;
+  return _ikRes;
 }
 
 // 왼손 그립 가중치(2-bone IK용): 손목 ↔ 핸들 축 수직거리 d(정규화 단위 0.44072 m/unit).
@@ -64,7 +69,8 @@ export function loadHuman(url) {
 // ── 리그 준비(바인드 자세 기준값) ─────────────────────────────────────────────
 const _m4 = new THREE.Matrix4();
 const _r = new THREE.Vector3(), _u = new THREE.Vector3(), _f = new THREE.Vector3();
-function frameQuat(right, up) {
+const _dqInv = new THREE.Quaternion();
+function frameQuat(right, up, out) {   // 3.14: out(Quaternion) 에 결과를 쓴다 — 매 프레임 새 Quaternion 없음
   _r.copy(right);
   if (_r.lengthSq() < 1e-12) _r.set(1, 0, 0);
   _r.normalize();
@@ -74,9 +80,9 @@ function frameQuat(right, up) {
   _u.normalize();
   _f.crossVectors(_r, _u).normalize();
   _m4.makeBasis(_r, _u, _f);
-  return new THREE.Quaternion().setFromRotationMatrix(_m4);
+  return out.setFromRotationMatrix(_m4);
 }
-function deltaQuat(bindQ, targetQ) { return targetQ.clone().multiply(bindQ.clone().invert()); }
+function deltaQuat(bindQ, targetQ, out) { return out.copy(targetQ).multiply(_dqInv.copy(bindQ).invert()); }
 
 export function makeRig(group) {
   const bones = {};
@@ -132,9 +138,9 @@ export function makeRig(group) {
   const bPel = bones.pelvis, bS3 = bones.spine_03, bH = bones.head, bN = bones.neck_01;
   const tL = bones.thigh_l, tR = bones.thigh_r, sL = bones.upperarm_l, sR = bones.upperarm_r;
   const bindFrame = {};
-  if (bPel && tL && tR && bS3) bindFrame.pelvis = frameQuat(wp(tR).sub(wp(tL)), wp(bS3).sub(wp(bPel)));
-  if (sL && sR && bS3 && bPel) bindFrame.chest = frameQuat(wp(sR).sub(wp(sL)), wp(bS3).sub(wp(bPel)));
-  if (bH && bN && sL && sR) bindFrame.head = frameQuat(wp(sR).sub(wp(sL)), wp(bH).sub(wp(bN)));
+  if (bPel && tL && tR && bS3) bindFrame.pelvis = frameQuat(wp(tR).sub(wp(tL)), wp(bS3).sub(wp(bPel)), new THREE.Quaternion());
+  if (sL && sR && bS3 && bPel) bindFrame.chest = frameQuat(wp(sR).sub(wp(sL)), wp(bS3).sub(wp(bPel)), new THREE.Quaternion());
+  if (bH && bN && sL && sR) bindFrame.head = frameQuat(wp(sR).sub(wp(sL)), wp(bH).sub(wp(bN)), new THREE.Quaternion());
   const torsoLen = (sL && sR && bPel) ? midW(wp(sL), wp(sR)).sub(wp(bPel)).length() : 0.52;
 
   // ── v3.1: 손가락 5개 체인(관절→다음 관절 방향 로컬 축 · 마디 길이 · 패드 반지름) ──
@@ -185,28 +191,34 @@ export function makeRig(group) {
 
 // ── v3.13.1: 왼손 손바닥 프레임 직접 지정 (m: 손목→중수골, p: 손바닥 법선) — 오른손 applyRightHand 의 왼손 대응 ──
 // w(0..1) 가 있으면 현재 손 자세에서 slerp (해제·블렌드용).
+// 3.14: 렌더 루프에서 매 프레임 불리는 리그 구동 함수들 — 함수별 전용 모듈 스코프 임시 객체를 재사용한다.
+//       (함수끼리 스크래치를 공유하지 않는다 · 호출이 중첩되지 않는다)
+const _lhM = new THREE.Vector3(), _lhP = new THREE.Vector3(), _lhZ = new THREE.Vector3();
+const _lhB0 = new THREE.Matrix4(), _lhB1 = new THREE.Matrix4();
+const _lhDq = new THREE.Quaternion(), _lhWorldQ = new THREE.Quaternion(), _lhParentQ = new THREE.Quaternion(), _lhQT = new THREE.Quaternion();
 export function applyLeftHand(rig, hand, w) {
   const hb = rig.bones.hand_l;
   if (!hb || !rig.handRestL || !hand) return;
   const hr = rig.handRestL;
-  const m = new THREE.Vector3(hand.m[0], hand.m[1], hand.m[2]).normalize();
-  const p = new THREE.Vector3(hand.p[0], hand.p[1], hand.p[2]);
+  const m = _lhM.set(hand.m[0], hand.m[1], hand.m[2]).normalize();
+  const p = _lhP.set(hand.p[0], hand.p[1], hand.p[2]);
   p.addScaledVector(m, -p.dot(m));
   if (p.lengthSq() < 1e-8) p.copy(hr.p0);
   p.normalize();
-  const z = new THREE.Vector3().crossVectors(m, p).normalize();
-  const B0 = new THREE.Matrix4().makeBasis(hr.m0, hr.p0, hr.z0);
-  const B1 = new THREE.Matrix4().makeBasis(m, p, z);
-  const dq = new THREE.Quaternion().setFromRotationMatrix(B1.multiply(B0.transpose()));
-  const worldQ = dq.multiply(rig.rest.hand_l.worldQ.clone());
-  const parentQ = hb.parent.getWorldQuaternion(new THREE.Quaternion());
-  const qT = parentQ.clone().invert().multiply(worldQ);
+  const z = _lhZ.crossVectors(m, p).normalize();
+  _lhB0.makeBasis(hr.m0, hr.p0, hr.z0);
+  _lhB1.makeBasis(m, p, z);
+  const dq = _lhDq.setFromRotationMatrix(_lhB1.multiply(_lhB0.transpose()));
+  const worldQ = _lhWorldQ.copy(dq).multiply(rig.rest.hand_l.worldQ);
+  const parentQ = hb.parent.getWorldQuaternion(_lhParentQ);
+  const qT = _lhQT.copy(parentQ).invert().multiply(worldQ);
   if (w === undefined || w >= 0.999) hb.quaternion.copy(qT);
   else if (w > 1e-4) hb.quaternion.slerp(qT, w);
   hb.updateMatrixWorld(true);
 }
 
 // ── v3.13.1: 왼손 손가락 굽힘 (curl = {index:[a,b,c], ...} 도) — 손바닥 쪽으로 말린다 ──
+const _lcQx = new THREE.Quaternion();
 export function applyLeftCurl(rig, curl, w) {
   if (!curl || !rig.handRestL || !rig.handRestL.fingerAxisL) return;
   const ww = (w === undefined) ? 1 : Math.max(0, Math.min(1, w));
@@ -218,8 +230,8 @@ export function applyLeftCurl(rig, curl, w) {
       const b = rig.bones[nm];
       const ax = rig.handRestL.fingerAxisL[nm];
       if (!b || !ax) continue;
-      const qx = new THREE.Quaternion().setFromAxisAngle(ax, ang[k] * Math.PI / 180 * ww);
-      b.quaternion.copy(rig.rest[nm].local).multiply(qx);
+      _lcQx.setFromAxisAngle(ax, ang[k] * Math.PI / 180 * ww);
+      b.quaternion.copy(rig.rest[nm].local).multiply(_lcQx);
     }
   }
   rig.group.updateMatrixWorld(true);
@@ -227,22 +239,25 @@ export function applyLeftCurl(rig, curl, w) {
 
 // ── v3: 오른손 방향(중수골 m · 손바닥 법선 p)을 실측 프레임에서 직접 지정 + 주먹 감긴 ──
 // hand: { m:[x,y,z], p:[x,y,z] } (월드 방향, 정규화 단위 좌표계). curl: {index:[a,b,c],...} 생략 시 기본값.
+const _rhM = new THREE.Vector3(), _rhP = new THREE.Vector3(), _rhZ = new THREE.Vector3();
+const _rhB0 = new THREE.Matrix4(), _rhB1 = new THREE.Matrix4();
+const _rhDq = new THREE.Quaternion(), _rhWorldQ = new THREE.Quaternion(), _rhParentQ = new THREE.Quaternion(), _rhQT = new THREE.Quaternion(), _rhQx = new THREE.Quaternion();
 export function applyRightHand(rig, hand, curl) {
   const hb = rig.bones.hand_r;
   if (!hb || !rig.handRest || !hand) return;
   const hr = rig.handRest;
-  const m = new THREE.Vector3(hand.m[0], hand.m[1], hand.m[2]).normalize();
-  const p = new THREE.Vector3(hand.p[0], hand.p[1], hand.p[2]);
+  const m = _rhM.set(hand.m[0], hand.m[1], hand.m[2]).normalize();
+  const p = _rhP.set(hand.p[0], hand.p[1], hand.p[2]);
   p.addScaledVector(m, -p.dot(m));
   if (p.lengthSq() < 1e-8) p.copy(hr.p0);
   p.normalize();
-  const z = new THREE.Vector3().crossVectors(m, p).normalize();
-  const B0 = new THREE.Matrix4().makeBasis(hr.m0, hr.p0, hr.z0);
-  const B1 = new THREE.Matrix4().makeBasis(m, p, z);
-  const dq = new THREE.Quaternion().setFromRotationMatrix(B1.multiply(B0.transpose()));
-  const worldQ = dq.multiply(rig.rest.hand_r.worldQ.clone());
-  const parentQ = hb.parent.getWorldQuaternion(new THREE.Quaternion());
-  hb.quaternion.copy(parentQ.clone().invert().multiply(worldQ));
+  const z = _rhZ.crossVectors(m, p).normalize();
+  _rhB0.makeBasis(hr.m0, hr.p0, hr.z0);
+  _rhB1.makeBasis(m, p, z);
+  const dq = _rhDq.setFromRotationMatrix(_rhB1.multiply(_rhB0.transpose()));
+  const worldQ = _rhWorldQ.copy(dq).multiply(rig.rest.hand_r.worldQ);
+  const parentQ = hb.parent.getWorldQuaternion(_rhParentQ);
+  hb.quaternion.copy(_rhQT.copy(parentQ).invert().multiply(worldQ));
   hb.updateMatrixWorld(true);
   if (curl !== null) {
     const c = curl || DEFAULT_GRIP_CURL;
@@ -252,8 +267,8 @@ export function applyRightHand(rig, hand, curl) {
         const nm = f + "_0" + (k + 1) + "_r";
         const b = rig.bones[nm];
         if (!b || !hr.fingerAxis[nm]) continue;
-        const qx = new THREE.Quaternion().setFromAxisAngle(hr.fingerAxis[nm], ang[k] * Math.PI / 180);
-        b.quaternion.copy(rig.rest[nm].local).multiply(qx);
+        _rhQx.setFromAxisAngle(hr.fingerAxis[nm], ang[k] * Math.PI / 180);
+        b.quaternion.copy(rig.rest[nm].local).multiply(_rhQx);
       }
     }
     rig.group.updateMatrixWorld(true);
@@ -266,15 +281,18 @@ export function applyRightHand(rig, hand, curl) {
 // 접하는 폴리라인 방향으로 직접 조준한다. 관통(중심선 < 핸들 반지름) 없음.
 //   S: 월드 핸들 축(버트캡→헤드 단위벡터), butt: 버트캡 월드 좌표, G: 그립 중심 월드
 //   opts.flip: {thumb:true} 처럼 손가락별 감기 방향 반전
-const _gw = { c: new THREE.Vector3(), r: new THREE.Vector3(), er: new THREE.Vector3(), et: new THREE.Vector3(), T: new THREE.Vector3(), end: new THREE.Vector3(), d: new THREE.Vector3() };
+const _gw = {
+  c: new THREE.Vector3(), r: new THREE.Vector3(), er: new THREE.Vector3(), et: new THREE.Vector3(), T: new THREE.Vector3(), end: new THREE.Vector3(), d: new THREE.Vector3(),
+  // 3.14 pool 확장
+  Sx: new THREE.Vector3(), Bp: new THREE.Vector3(), p: new THREE.Vector3(), bpos: new THREE.Vector3(), erT: new THREE.Vector3(), etT: new THREE.Vector3(), dir2: new THREE.Vector3(),
+  axisW: new THREE.Vector3(), restW: new THREE.Quaternion(), parentQ: new THREE.Quaternion(), worldQ: new THREE.Quaternion(), invQ: new THREE.Quaternion(),
+};
 export function applyGripWrap(rig, S, butt, G, opts) {
   const o = opts || {};
   const scale = o.racketScale || 1.28;
   const flip = o.flip || {};
-  const Sx = S.clone().normalize();
-  const Bp = new THREE.Vector3(butt[0], butt[1], butt[2]);
-  const Gp = new THREE.Vector3(G[0], G[1], G[2]);
-  const wp = new THREE.Vector3();
+  const Sx = _gw.Sx.copy(S).normalize();
+  const Bp = _gw.Bp.set(butt[0], butt[1], butt[2]);
   // 핸들 표면 반지름(버트캡에서 거리 along) — v3.12: 화이트 오버그립 원통(0.02→0.337 로컬)과 같은 프로파일
   const handleR = (along) => racketRadiusAt(along, scale, false);
   for (const f of Object.keys(rig.fingers || {})) {
@@ -282,9 +300,8 @@ export function applyGripWrap(rig, S, butt, G, opts) {
     const b1 = rig.bones[F.names[0]];
     if (!b1) continue;
     const sgn = flip[f] ? -1 : 1;
-    const p0 = b1.getWorldPosition(new THREE.Vector3());
-    let p = p0.clone();
-    let parentQ = b1.parent.getWorldQuaternion(new THREE.Quaternion());
+    const p = _gw.p.copy(b1.getWorldPosition(_gw.bpos));
+    const parentQ = b1.parent.getWorldQuaternion(_gw.parentQ);
     for (let k = 0; k < 3; k++) {
       const L = F.L[k];
       // 현재 점에서 핸들 축까지 수직 평면의 원(중심 c, 반지름 Rc)
@@ -305,8 +322,8 @@ export function applyGripWrap(rig, S, butt, G, opts) {
           dir.copy(_gw.T).sub(p).normalize();
         } else {
           const ang = (L - distT) / Rc;
-          const erT = _gw.T.clone().sub(_gw.c).normalize();
-          const etT = new THREE.Vector3().crossVectors(Sx, erT).normalize().multiplyScalar(sgn);
+          const erT = _gw.erT.copy(_gw.T).sub(_gw.c).normalize();
+          const etT = _gw.etT.crossVectors(Sx, erT).normalize().multiplyScalar(sgn);
           _gw.end.copy(_gw.c).addScaledVector(erT, Rc * Math.cos(ang)).addScaledVector(etT, Rc * Math.sin(ang));
           dir.copy(_gw.end).sub(p).normalize();
         }
@@ -320,11 +337,11 @@ export function applyGripWrap(rig, S, butt, G, opts) {
       const nm = F.names[k];
       const bone = rig.bones[nm];
       if (bone && rig.fingerAim[nm]) {
-        const restW = parentQ.clone().multiply(rig.rest[nm].local);
-        const axisW = rig.fingerAim[nm].clone().applyQuaternion(restW).normalize();
-        const worldQ = new THREE.Quaternion().setFromUnitVectors(axisW, dir.clone()).multiply(restW);
-        bone.quaternion.copy(parentQ.clone().invert().multiply(worldQ));
-        parentQ = worldQ;
+        const restW = _gw.restW.copy(_gw.parentQ).multiply(rig.rest[nm].local);
+        const axisW = _gw.axisW.copy(rig.fingerAim[nm]).applyQuaternion(restW).normalize();
+        const worldQ = _gw.worldQ.setFromUnitVectors(axisW, _gw.dir2.copy(dir)).multiply(restW);
+        bone.quaternion.copy(_gw.invQ.copy(_gw.parentQ).invert().multiply(worldQ));
+        _gw.parentQ.copy(worldQ);
         bone.updateMatrixWorld(true);
       }
       p.addScaledVector(dir, L);
@@ -409,33 +426,41 @@ export function racketArmAt(y) {
   return { x: a[0] + (b[0] - a[0]) * t, r: r };
 }
 
+const _lg = {
+  Sx: new THREE.Vector3(), Bp: new THREE.Vector3(), wr: new THREE.Vector3(), rel: new THREE.Vector3(), q: new THREE.Vector3(), toQ: new THREE.Vector3(), perp: new THREE.Vector3(),
+  p0: new THREE.Vector3(), pL: new THREE.Vector3(), tmpA: new THREE.Vector3(), tmpB: new THREE.Vector3(), m: new THREE.Vector3(), z: new THREE.Vector3(),
+  p: new THREE.Vector3(), bpos: new THREE.Vector3(), relp: new THREE.Vector3(), c: new THREE.Vector3(), rvec: new THREE.Vector3(), er: new THREE.Vector3(), et: new THREE.Vector3(),
+  dir: new THREE.Vector3(), T: new THREE.Vector3(), erT: new THREE.Vector3(), etT: new THREE.Vector3(), axisW: new THREE.Vector3(), dir2: new THREE.Vector3(),
+  B0: new THREE.Matrix4(), B1: new THREE.Matrix4(), dq: new THREE.Quaternion(), worldQ: new THREE.Quaternion(), parentQ0: new THREE.Quaternion(), qT: new THREE.Quaternion(),
+  restW: new THREE.Quaternion(), parentQ: new THREE.Quaternion(), wq: new THREE.Quaternion(), qT2: new THREE.Quaternion(),
+};
 export function applyLeftGrip(rig, S, butt, opts) {
   const o = opts || {};
   const w = Math.max(0, Math.min(1, o.weight === undefined ? 1 : o.weight));
   const hr = rig.handRestL, hb = rig.bones.hand_l;
   if (!hr || !hb || w <= 1e-4) return 0;
   const scale = o.racketScale || 1.28;
-  const Sx = S.clone().normalize();
-  const Bp = new THREE.Vector3(butt[0], butt[1], butt[2]);
-  const wr = hb.getWorldPosition(new THREE.Vector3());
-  const rel = wr.clone().sub(Bp);
+  const Sx = _lg.Sx.copy(S).normalize();
+  const Bp = _lg.Bp.set(butt[0], butt[1], butt[2]);
+  const wr = hb.getWorldPosition(_lg.wr);
+  const rel = _lg.rel.copy(wr).sub(Bp);
   const alongW = rel.dot(Sx);
-  const q = Bp.clone().addScaledVector(Sx, alongW);
-  const toQ = q.clone().sub(wr);
-  const perp = toQ.clone().addScaledVector(Sx, -toQ.dot(Sx));
+  const q = _lg.q.copy(Bp).addScaledVector(Sx, alongW);
+  const toQ = _lg.toQ.copy(q).sub(wr);
+  const perp = _lg.perp.copy(toQ).addScaledVector(Sx, -toQ.dot(Sx));
   if (perp.lengthSq() < 1e-8) return 0;
-  const p0 = perp.clone().normalize();                          // 라디얼: 손목 → 핸들 축
+  const p0 = _lg.p0.copy(perp).normalize();                          // 라디얼: 손목 → 핸들 축
   const tilt = (o.palmTilt === undefined) ? Math.acos(0.6291) : o.palmTilt;   // 51.0°
-  const pL = p0.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(new THREE.Vector3().crossVectors(Sx, p0), Math.sin(tilt));
+  const pL = _lg.pL.copy(p0).multiplyScalar(Math.cos(tilt)).addScaledVector(_lg.tmpA.crossVectors(Sx, p0), Math.sin(tilt));
   pL.addScaledVector(Sx, -pL.dot(Sx)).normalize();             // 손바닥 법선(축에 수직)
-  const m = Sx.clone().multiplyScalar(COS41).addScaledVector(new THREE.Vector3().crossVectors(Sx, pL), -SIN41).normalize();
-  const z = new THREE.Vector3().crossVectors(m, pL).normalize();
-  const B0 = new THREE.Matrix4().makeBasis(hr.m0, hr.p0, hr.z0);
-  const B1 = new THREE.Matrix4().makeBasis(m, pL, z);
-  const dq = new THREE.Quaternion().setFromRotationMatrix(B1.multiply(B0.transpose()));
-  const worldQ = dq.multiply(rig.rest.hand_l.worldQ.clone());
-  const parentQ0 = hb.parent.getWorldQuaternion(new THREE.Quaternion());
-  hb.quaternion.slerp(parentQ0.clone().invert().multiply(worldQ), w);
+  const m = _lg.m.copy(Sx).multiplyScalar(COS41).addScaledVector(_lg.tmpB.crossVectors(Sx, pL), -SIN41).normalize();
+  const z = _lg.z.crossVectors(m, pL).normalize();
+  _lg.B0.makeBasis(hr.m0, hr.p0, hr.z0);
+  _lg.B1.makeBasis(m, pL, z);
+  const dq = _lg.dq.setFromRotationMatrix(_lg.B1.multiply(_lg.B0.transpose()));
+  const worldQ = _lg.worldQ.copy(dq).multiply(rig.rest.hand_l.worldQ);
+  const parentQ0 = hb.parent.getWorldQuaternion(_lg.parentQ0);
+  hb.quaternion.slerp(_lg.qT.copy(parentQ0).invert().multiply(worldQ), w);
   hb.updateMatrixWorld(true);
   // ── 왼손 검지·엄지 감기 ──
   const flip = o.flip || {};
@@ -445,11 +470,11 @@ export function applyLeftGrip(rig, S, butt, opts) {
     const b1 = rig.bones[F.names[0]];
     if (!b1) continue;
     const sgn = flip[f] ? -1 : 1;
-    let p = b1.getWorldPosition(new THREE.Vector3()).clone();
-    let parentQ = b1.parent.getWorldQuaternion(new THREE.Quaternion());
+    const p = _lg.p.copy(b1.getWorldPosition(_lg.bpos));
+    const parentQ = b1.parent.getWorldQuaternion(_lg.parentQ);
     for (let k = 0; k < 3; k++) {
       const L = F.L[k];
-      const relp = p.clone().sub(Bp);
+      const relp = _lg.relp.copy(p).sub(Bp);
       const along = relp.dot(Sx);
       let Rc, c;
       // 3.12.1: ik(양손 백핸드) 그립이라도 손가락이 V자 목 구간(칼라 끝 ~ 목 팔 끝)에 있으면 목 팔을 감는다 —
@@ -467,26 +492,26 @@ export function applyLeftGrip(rig, S, butt, opts) {
         const ratio = armOff / Math.max(1e-6, RcArm);
         const tArm = smootherstep01(0.98, 1.16, ratio);
         const RcEnv = racketRadiusAt(along, scale, true) + F.rf * scale;
-        c = Bp.clone().addScaledVector(Sx, along).addScaledVector(o.axisX, side * armOff * tArm);
+        c = _lg.c.copy(Bp).addScaledVector(Sx, along).addScaledVector(o.axisX, side * armOff * tArm);
         Rc = RcEnv * (1 - tArm) + RcArm * tArm;
       } else {
         Rc = handleR(along) + F.rf;
-        c = Bp.clone().addScaledVector(Sx, along);
+        c = _lg.c.copy(Bp).addScaledVector(Sx, along);
       }
-      const rvec = p.clone().sub(c);
+      const rvec = _lg.rvec.copy(p).sub(c);
       const D = Math.max(1e-6, rvec.length());
-      const er = rvec.clone().divideScalar(D);
-      const et = new THREE.Vector3().crossVectors(Sx, er).normalize().multiplyScalar(sgn);
-      const dir = new THREE.Vector3();
+      const er = _lg.er.copy(rvec).divideScalar(D);
+      const et = _lg.et.crossVectors(Sx, er).normalize().multiplyScalar(sgn);
+      const dir = _lg.dir;
       if (D > Rc + 1e-4) {
         const distT = Math.sqrt(Math.max(0, D * D - Rc * Rc));
         const beta = Math.acos(Math.min(1, Rc / D));
-        const T = c.clone().addScaledVector(er, Rc * Math.cos(beta)).addScaledVector(et, Rc * Math.sin(beta));
+        const T = _lg.T.copy(c).addScaledVector(er, Rc * Math.cos(beta)).addScaledVector(et, Rc * Math.sin(beta));
         if (L <= distT) dir.copy(T).sub(p).normalize();
         else {
           const ang = (L - distT) / Rc;
-          const erT = T.clone().sub(c).normalize();
-          const etT = new THREE.Vector3().crossVectors(Sx, erT).normalize().multiplyScalar(sgn);
+          const erT = _lg.erT.copy(T).sub(c).normalize();
+          const etT = _lg.etT.crossVectors(Sx, erT).normalize().multiplyScalar(sgn);
           dir.copy(c).addScaledVector(erT, Rc * Math.cos(ang)).addScaledVector(etT, Rc * Math.sin(ang)).sub(p).normalize();
         }
       } else {
@@ -496,12 +521,12 @@ export function applyLeftGrip(rig, S, butt, opts) {
       const nm = F.names[k];
       const bone = rig.bones[nm];
       if (bone && rig.fingerAimL[nm]) {
-        const restW = parentQ.clone().multiply(rig.rest[nm].local);
-        const axisW = rig.fingerAimL[nm].clone().applyQuaternion(restW).normalize();
-        const wq = new THREE.Quaternion().setFromUnitVectors(axisW, dir.clone()).multiply(restW);
-        const qT = parentQ.clone().invert().multiply(wq);
+        const restW = _lg.restW.copy(_lg.parentQ).multiply(rig.rest[nm].local);
+        const axisW = _lg.axisW.copy(rig.fingerAimL[nm]).applyQuaternion(restW).normalize();
+        const wq = _lg.wq.setFromUnitVectors(axisW, _lg.dir2.copy(dir)).multiply(restW);
+        const qT = _lg.qT2.copy(_lg.parentQ).invert().multiply(wq);
         bone.quaternion.slerp(qT, w);
-        parentQ = wq;
+        _lg.parentQ.copy(wq);
         bone.updateMatrixWorld(true);
       }
       p.addScaledVector(dir, L);
@@ -565,120 +590,139 @@ export function applyHeadLook(rig, target, weight, limits) {
 // 왼손은 열린 손(토스) 유지: 정지 자세 그대로 (별도 처리 없음)
 
 
+// 3.14: aimBone — 반환 worldQ 는 호출 체인의 다음 부모 쿼터니언으로 넘어가므로 전용 스크래치를 쓰되
+//       진입 시 부모를 _abParent 로 먼저 복사한다(자기 스크래치를 부모로 다시 받아도 안전).
+const _abParent = new THREE.Quaternion(), _abRestW = new THREE.Quaternion(), _abWorldQ = new THREE.Quaternion(), _abInv = new THREE.Quaternion();
+const _abAxisW = new THREE.Vector3(), _abDir = new THREE.Vector3();
 function aimBone(rig, name, parentWorldQ, targetDir) {
   const b = rig.bones[name];
   if (!b) return parentWorldQ;
+  _abParent.copy(parentWorldQ);
   const r = rig.rest[name];
-  const restWorld = parentWorldQ.clone().multiply(r.local);
-  const axisW = rig.axis[name].clone().applyQuaternion(restWorld).normalize();
-  let dir = targetDir.clone();
-  if (dir.lengthSq() < 1e-10) dir = axisW.clone();
+  const restWorld = _abRestW.copy(_abParent).multiply(r.local);
+  const axisW = _abAxisW.copy(rig.axis[name]).applyQuaternion(restWorld).normalize();
+  const dir = _abDir.copy(targetDir);
+  if (dir.lengthSq() < 1e-10) dir.copy(axisW);
   dir.normalize();
-  const worldQ = new THREE.Quaternion().setFromUnitVectors(axisW, dir).multiply(restWorld);
-  b.quaternion.copy(parentWorldQ.clone().invert().multiply(worldQ));
+  const worldQ = _abWorldQ.setFromUnitVectors(axisW, dir).multiply(restWorld);
+  b.quaternion.copy(_abInv.copy(_abParent).invert().multiply(worldQ));
   return worldQ;
 }
+
+// 3.14: applyPose 전용 재사용 임시 객체 (매 프레임 수십 개씩 만들던 Vector3·Quaternion·Matrix4 제거)
+const _apHips = new THREE.Vector3(), _apSho = new THREE.Vector3(), _apHipR = new THREE.Vector3(), _apShoR = new THREE.Vector3(), _apUp = new THREE.Vector3();
+const _apUpPel = new THREE.Vector3(), _apUpChe = new THREE.Vector3(), _apEarR = new THREE.Vector3(), _apEarMid = new THREE.Vector3(), _apFwd = new THREE.Vector3(), _apHeadUp = new THREE.Vector3();
+const _apTarget = new THREE.Vector3(), _apBonePos = new THREE.Vector3(), _apZero = new THREE.Vector3();
+const _apDPelvis = new THREE.Quaternion(), _apDChest = new THREE.Quaternion(), _apQTmp = new THREE.Quaternion(), _apDHead = new THREE.Quaternion(), _apDNeck = new THREE.Quaternion();
+const _apRootQ = new THREE.Quaternion(), _apInvQ = new THREE.Quaternion(), _apPelvisQ = new THREE.Quaternion(), _apPq = new THREE.Quaternion(), _apDSpine = new THREE.Quaternion(), _apWq = new THREE.Quaternion(), _apNeckQ = new THREE.Quaternion(), _apHq = new THREE.Quaternion();
 
 // pts: 33개 {x,y,z} (정규화 좌표, y 위). 없으면 null.
 // frame(선택): { pelvisUp:[x,y,z], chestUp:[x,y,z] } — 실측 척추 방향(어깨선 기울기와 직교하도록).
 export function applyPose(rig, pts, frame) {
   if (!pts) return;
-  const P = i => {
-    const q = pts[i];
-    return (q && isFinite(q.x) && isFinite(q.y)) ? v3(q.x, q.y, q.z || 0) : null;
-  };
-  const hips = (P(23) && P(24)) ? midW(P(23), P(24)) : v3(0, 0, 0);
-  rig.group.position.copy(hips).add(rig.rootOffsetComp || v3(0, 0, 0));
+  const has = (i) => { const q = pts[i]; return !!(q && isFinite(q.x) && isFinite(q.y)); };
+  const hips = _apHips;
+  if (has(23) && has(24)) hips.set((pts[23].x + pts[24].x) / 2, (pts[23].y + pts[24].y) / 2, ((pts[23].z || 0) + (pts[24].z || 0)) / 2); else hips.set(0, 0, 0);
+  rig.group.position.copy(hips).add(rig.rootOffsetComp || _apZero);
 
-  const sho = (P(11) && P(12)) ? midW(P(11), P(12)) : v3(0, 1, 0);
-  const hipRight = (P(23) && P(24)) ? P(24).clone().sub(P(23)) : v3(-1, 0, 0);
-  const shoRight = (frame && frame.shoRight && frame.shoRight.length === 3)
-    ? v3(frame.shoRight[0], frame.shoRight[1], frame.shoRight[2]).normalize()
-    : ((P(11) && P(12)) ? P(12).clone().sub(P(11)) : hipRight.clone());
-  const up = sho.clone().sub(hips);
+  const sho = _apSho;
+  if (has(11) && has(12)) sho.set((pts[11].x + pts[12].x) / 2, (pts[11].y + pts[12].y) / 2, ((pts[11].z || 0) + (pts[12].z || 0)) / 2); else sho.set(0, 1, 0);
+  const hipRight = _apHipR;
+  if (has(23) && has(24)) hipRight.set(pts[24].x - pts[23].x, pts[24].y - pts[23].y, (pts[24].z || 0) - (pts[23].z || 0)); else hipRight.set(-1, 0, 0);
+  const shoRight = _apShoR;
+  if (frame && frame.shoRight && frame.shoRight.length === 3) shoRight.set(frame.shoRight[0], frame.shoRight[1], frame.shoRight[2]).normalize();
+  else if (has(11) && has(12)) shoRight.set(pts[12].x - pts[11].x, pts[12].y - pts[11].y, (pts[12].z || 0) - (pts[11].z || 0));
+  else shoRight.copy(hipRight);
+  const up = _apUp.copy(sho).sub(hips);
   if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
   up.normalize();
-  const upPel = (frame && frame.pelvisUp && frame.pelvisUp.length === 3) ? v3(frame.pelvisUp[0], frame.pelvisUp[1], frame.pelvisUp[2]).normalize() : up.clone();
-  const upChe = (frame && frame.chestUp && frame.chestUp.length === 3) ? v3(frame.chestUp[0], frame.chestUp[1], frame.chestUp[2]).normalize() : up.clone();
-  const dPelvis = rig.bindFrame.pelvis
-    ? deltaQuat(rig.bindFrame.pelvis, frameQuat(hipRight, upPel)) : new THREE.Quaternion();
-  const dChest = rig.bindFrame.chest
-    ? deltaQuat(rig.bindFrame.chest, frameQuat(shoRight, upChe)) : dPelvis.clone();
+  const upPel = _apUpPel;
+  if (frame && frame.pelvisUp && frame.pelvisUp.length === 3) upPel.set(frame.pelvisUp[0], frame.pelvisUp[1], frame.pelvisUp[2]).normalize(); else upPel.copy(up);
+  const upChe = _apUpChe;
+  if (frame && frame.chestUp && frame.chestUp.length === 3) upChe.set(frame.chestUp[0], frame.chestUp[1], frame.chestUp[2]).normalize(); else upChe.copy(up);
+  const dPelvis = _apDPelvis;
+  if (rig.bindFrame.pelvis) deltaQuat(rig.bindFrame.pelvis, frameQuat(hipRight, upPel, _apQTmp), dPelvis); else dPelvis.identity();
+  const dChest = _apDChest;
+  if (rig.bindFrame.chest) deltaQuat(rig.bindFrame.chest, frameQuat(shoRight, upChe, _apQTmp), dChest); else dChest.copy(dPelvis);
 
-  const rootQ = rig.bones.pelvis ? rig.bones.pelvis.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion();
-  let pelvisQ = rootQ;
+  const rootQ = _apRootQ;
+  if (rig.bones.pelvis) rig.bones.pelvis.parent.getWorldQuaternion(rootQ); else rootQ.identity();
+  const pelvisQ = _apPelvisQ;
   if (rig.bones.pelvis) {
-    pelvisQ = dPelvis.clone().multiply(rig.rest.pelvis.worldQ);
-    rig.bones.pelvis.quaternion.copy(rootQ.clone().invert().multiply(pelvisQ));
-  }
-  let pq = pelvisQ;
+    pelvisQ.copy(dPelvis).multiply(rig.rest.pelvis.worldQ);
+    rig.bones.pelvis.quaternion.copy(_apInvQ.copy(rootQ).invert().multiply(pelvisQ));
+  } else pelvisQ.copy(rootQ);
+  const pq = _apPq.copy(pelvisQ);
   const spine = ["spine_01", "spine_02", "spine_03"];
   for (let i = 0; i < spine.length; i++) {
     const name = spine[i];
     if (!rig.bones[name]) continue;
-    const d = dPelvis.clone().slerp(dChest, (i + 1) / spine.length);
-    const wq = d.clone().multiply(rig.rest[name].worldQ);
-    rig.bones[name].quaternion.copy(pq.clone().invert().multiply(wq));
-    pq = wq;
+    const d = _apDSpine.copy(dPelvis).slerp(dChest, (i + 1) / spine.length);
+    const wq = _apWq.copy(d).multiply(rig.rest[name].worldQ);
+    rig.bones[name].quaternion.copy(_apInvQ.copy(pq).invert().multiply(wq));
+    pq.copy(wq);
   }
   const spineTopQ = pq;
 
   let neckQ = spineTopQ;
-  if (rig.bindFrame.head && P(7) && P(8)) {
-    const earRight = P(8).clone().sub(P(7));
-    const earMid = midW(P(7), P(8));
-    let fwd = P(0) ? P(0).clone().sub(earMid) : v3(0, 0, 1);
-    if (fwd.lengthSq() < 1e-8) fwd = v3(0, 0, 1);
-    const headUp = new THREE.Vector3().crossVectors(earRight, fwd);
+  if (rig.bindFrame.head && has(7) && has(8)) {
+    const earRight = _apEarR.set(pts[8].x - pts[7].x, pts[8].y - pts[7].y, (pts[8].z || 0) - (pts[7].z || 0));
+    const earMid = _apEarMid.set((pts[7].x + pts[8].x) / 2, (pts[7].y + pts[8].y) / 2, ((pts[7].z || 0) + (pts[8].z || 0)) / 2);
+    let fwd = _apFwd;
+    if (has(0)) fwd.set(pts[0].x - earMid.x, pts[0].y - earMid.y, (pts[0].z || 0) - earMid.z); else fwd.set(0, 0, 1);
+    if (fwd.lengthSq() < 1e-8) fwd.set(0, 0, 1);
+    const headUp = _apHeadUp.crossVectors(earRight, fwd);
     if (headUp.lengthSq() < 1e-8) headUp.copy(up);
-    const dHead = deltaQuat(rig.bindFrame.head, frameQuat(earRight, headUp));
-    const dNeck = dChest.clone().slerp(dHead, 0.45);
+    const dHead = _apDHead;
+    deltaQuat(rig.bindFrame.head, frameQuat(earRight, headUp, _apQTmp), dHead);
+    const dNeck = _apDNeck.copy(dChest).slerp(dHead, 0.45);
     if (rig.bones.neck_01) {
-      neckQ = dNeck.clone().multiply(rig.rest.neck_01.worldQ);
-      rig.bones.neck_01.quaternion.copy(spineTopQ.clone().invert().multiply(neckQ));
+      neckQ = _apNeckQ.copy(dNeck).multiply(rig.rest.neck_01.worldQ);
+      rig.bones.neck_01.quaternion.copy(_apInvQ.copy(spineTopQ).invert().multiply(neckQ));
     }
     if (rig.bones.head) {
-      const hq = dHead.clone().multiply(rig.rest.head.worldQ);
-      rig.bones.head.quaternion.copy(neckQ.clone().invert().multiply(hq));
+      const hq = _apHq.copy(dHead).multiply(rig.rest.head.worldQ);
+      rig.bones.head.quaternion.copy(_apInvQ.copy(neckQ).invert().multiply(hq));
     }
   } else if (rig.bones.neck_01) {
-    neckQ = dChest.clone().multiply(rig.rest.neck_01.worldQ);
-    rig.bones.neck_01.quaternion.copy(spineTopQ.clone().invert().multiply(neckQ));
+    neckQ = _apNeckQ.copy(dChest).multiply(rig.rest.neck_01.worldQ);
+    rig.bones.neck_01.quaternion.copy(_apInvQ.copy(spineTopQ).invert().multiply(neckQ));
     if (rig.bones.head) {
-      const hq = dChest.clone().multiply(rig.rest.head.worldQ);
-      rig.bones.head.quaternion.copy(neckQ.clone().invert().multiply(hq));
+      const hq = _apHq.copy(dChest).multiply(rig.rest.head.worldQ);
+      rig.bones.head.quaternion.copy(_apInvQ.copy(neckQ).invert().multiply(hq));
     }
   }
 
-  function arm(side, sh, el, wr, tip) {
+  const setT = (i) => _apTarget.set(pts[i].x, pts[i].y, pts[i].z || 0);
+  function arm(side, si, ei, wi, ti) {
     const c = rig.bones["clavicle_" + side], u = rig.bones["upperarm_" + side];
     const l = rig.bones["lowerarm_" + side], h = rig.bones["hand_" + side];
     let q = spineTopQ;
-    if (c && sh) q = aimBone(rig, "clavicle_" + side, q, sh.clone().sub(c.getWorldPosition(new THREE.Vector3())));
+    if (c && has(si)) q = aimBone(rig, "clavicle_" + side, q, setT(si).sub(c.getWorldPosition(_apBonePos)));
     if (!u) return;
-    if (el) q = aimBone(rig, "upperarm_" + side, q, el.clone().sub(u.getWorldPosition(new THREE.Vector3())));
-    if (l && wr) q = aimBone(rig, "lowerarm_" + side, q, wr.clone().sub(l.getWorldPosition(new THREE.Vector3())));
+    if (has(ei)) q = aimBone(rig, "upperarm_" + side, q, setT(ei).sub(u.getWorldPosition(_apBonePos)));
+    if (l && has(wi)) q = aimBone(rig, "lowerarm_" + side, q, setT(wi).sub(l.getWorldPosition(_apBonePos)));
     if (h) {
-      const dir = tip ? tip.clone().sub(h.getWorldPosition(new THREE.Vector3())) : v3(0, -1, 0);
+      const dir = has(ti) ? setT(ti).sub(h.getWorldPosition(_apBonePos)) : _apTarget.set(0, -1, 0);
       aimBone(rig, "hand_" + side, q, dir);
     }
   }
-  arm("l", P(11), P(13), P(15), P(19));
-  arm("r", P(12), P(14), P(16), P(20));
+  arm("l", 11, 13, 15, 19);
+  arm("r", 12, 14, 16, 20);
 
-  function leg(side, kn, an, toe) {
+  function leg(side, ki, ai, ti) {
     const t = rig.bones["thigh_" + side], c = rig.bones["calf_" + side], f = rig.bones["foot_" + side];
     if (!t) return;
     let q = pelvisQ;
-    if (kn) q = aimBone(rig, "thigh_" + side, q, kn.clone().sub(t.getWorldPosition(new THREE.Vector3())));
-    if (c && an) q = aimBone(rig, "calf_" + side, q, an.clone().sub(c.getWorldPosition(new THREE.Vector3())));
+    if (has(ki)) q = aimBone(rig, "thigh_" + side, q, setT(ki).sub(t.getWorldPosition(_apBonePos)));
+    if (c && has(ai)) q = aimBone(rig, "calf_" + side, q, setT(ai).sub(c.getWorldPosition(_apBonePos)));
     if (f) {
-      const dir = toe ? toe.clone().sub(f.getWorldPosition(new THREE.Vector3())) : v3(0, 0, 1);
+      const dir = has(ti) ? setT(ti).sub(f.getWorldPosition(_apBonePos)) : _apTarget.set(0, 0, 1);
       aimBone(rig, "foot_" + side, q, dir);
     }
   }
-  leg("l", P(25), P(27), P(31));
-  leg("r", P(26), P(28), P(32));
+  leg("l", 25, 27, 31);
+  leg("r", 26, 28, 32);
   rig.group.updateMatrixWorld(true);
 }
 

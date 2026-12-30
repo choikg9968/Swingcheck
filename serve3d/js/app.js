@@ -6,6 +6,7 @@ import * as THREE from "../../vendor/three.module.js";
 import { loadHuman, createBodyInstance, applyPose, applyRightHand, applyGripWrap, applyLeftGrip, applyLeftHand, applyLeftCurl, applyHeadLook, createBodyMaterial, leftGripWeight, racketRadiusAt, racketArmAt, RACKET_DIM, solveTwoBoneIK } from "./rig.js";
 import { buildSplineMotion, DIM, GRIP, RIG_UNIT_M, FLOOR_Y } from "./mocap.js";
 import { STROKES, buildStages as buildStrokeStages } from "./strokes.js";
+import { SRV, SRV_TOSS, srvSmoothSigma, buildRuntimeLuts, srvSmoothArmLut, srvTossRollLut, leftGripWeightLut, lutInfo } from "./serve_lut.js";
 
 const D2R = Math.PI / 180;
 const U = 1 / RIG_UNIT_M;                 // rig units per metre
@@ -303,6 +304,8 @@ function makeBall() {
 }
 
 class Ribbon {
+  // 3.14: 매 프레임 지오메트리/버퍼를 새로 만들지 않는다 — 정적 pos/col 버퍼 + 정적 CatmullRomCurve3 를
+  //       재사용하고, 프레임마다 정점 값만 채운 뒤 setDrawRange 로 활성 구간을 갱신한다.
   constructor(scene, M, width, alphaHead) {
     this.M = M; this.width = width; this.alphaHead = alphaHead;
     const n = M * 2;
@@ -314,9 +317,12 @@ class Ribbon {
       idx.push(a, b, c, b, d, c);
     }
     this.geo = new THREE.BufferGeometry();
-    this.geo.setAttribute("position", new THREE.BufferAttribute(this.pos, 3));
-    this.geo.setAttribute("color", new THREE.BufferAttribute(this.col, 4));
+    this.posAttr = new THREE.BufferAttribute(this.pos, 3);
+    this.colAttr = new THREE.BufferAttribute(this.col, 4);
+    this.geo.setAttribute("position", this.posAttr);
+    this.geo.setAttribute("color", this.colAttr);
     this.geo.setIndex(idx);
+    this.geo.setDrawRange(0, 0);
     this.mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false });
     this.mesh = new THREE.Mesh(this.geo, this.mat);
     this.mesh.frustumCulled = false;
@@ -325,52 +331,70 @@ class Ribbon {
     scene.add(this.mesh);
     this._res = [];
     for (let i = 0; i < M; i++) this._res.push(new THREE.Vector3());
+    // 샘플 → 스무딩 포인트 풀 (Vector3 재사용) · 단일 커브 객체 재사용
+    this._pool = [];
+    this._sm = [];
+    this._curve = new THREE.CatmullRomCurve3([], false, "centripetal", 0.5);
+    this._tan = new THREE.Vector3(); this._view = new THREE.Vector3(); this._side = new THREE.Vector3(); this._p = new THREE.Vector3();
+    this._cap = 0;
   }
-  // v3.2: speeds(샘플별 정규화 헤드 속도 0..1)를 받아 폭·투명도를 속도에 연동 —
-  //   느린 구간은 가늘고 흐리게, 임팩트로 갈수록 날카롭게 넓고 밝게 가속한다.
-  // v3.7: boost(0..1) — 임팩트 ±30 ms 창에서 리본 심의 색·알파·폭을 살짝 밝힌다(contactFrame 강조)
-  update(samples, camPos, speeds, boost) {
+  _ensureCap(n) {
+    while (this._pool.length < n) this._pool.push(new THREE.Vector3());
+    if (this._cap < n) this._cap = n;
+  }
+  // 샘플 배열(Vector3[])을 내부 풀로 복사 + 0.25/0.5/0.25 스무딩 (원본과 같은 식)
+  _prep(samples) {
+    const n = samples.length;
+    this._ensureCap(n);
+    const sm = this._sm;
+    sm.length = n;
+    for (let i = 0; i < n; i++) { const v = this._pool[i]; v.copy(samples[i]); sm[i] = v; }
+    for (let i = 1; i < n - 1; i++) {
+      sm[i].copy(samples[i - 1]).multiplyScalar(0.25).addScaledVector(samples[i], 0.5).addScaledVector(samples[i + 1], 0.25);
+    }
+    this._curve.points = sm;
+    return n;
+  }
+  // v3.2: speeds(샘플별 정규화 헤드 속도 0..1)로 폭·투명도를 속도에 연동. v3.7: boost(0..1) 임팩트 강조.
+  // 3.14: frac(0..1) — 곡선 파라미터 [0, frac] 구간만 그린다(전체 경로 리본 ribbons[2] 를 매 프레임 다시 만들지 않기 위함). 기본 1.
+  update(samples, camPos, speeds, boost, frac) {
     const M = this.M;
     if (!samples || samples.length < 2) { this.mesh.visible = false; this.last = null; return; }
     const bt = Math.max(0, Math.min(1, boost || 0));
     const cR = 0.78 + 0.22 * bt, cG = 1.0 - 0.06 * bt, cB = 0.12 + 0.55 * bt;    // 라임 → 밝은 골드빛
     const wK = 1 + 0.30 * bt, aK = 1 + 0.55 * bt;
     let aMax = 0;
-    const n = samples.length;
-    const sm = samples.map(p => p.clone());
-    for (let i = 1; i < n - 1; i++) {
-      sm[i].copy(samples[i - 1]).multiplyScalar(0.25).addScaledVector(samples[i], 0.5).addScaledVector(samples[i + 1], 0.25);
-    }
-    const curve = new THREE.CatmullRomCurve3(sm, false, "centripetal", 0.5);
-    const tan = new THREE.Vector3(), view = new THREE.Vector3(), side = new THREE.Vector3(), p = new THREE.Vector3();
-    const spdAt = (u) => {
+    const n = this._prep(samples);
+    const curve = this._curve, tan = this._tan, view = this._view, side = this._side, p = this._p;
+    const span = (frac === undefined) ? 1 : Math.max(0, Math.min(1, frac));
+    const spdAt = (fi) => {
       if (!speeds) return 1;
-      const fi = u * (n - 1), i0 = Math.min(n - 1, Math.floor(fi)), i1 = Math.min(n - 1, i0 + 1), fu = fi - i0;
+      const i0 = Math.min(n - 1, Math.floor(fi)), i1 = Math.min(n - 1, i0 + 1), fu = fi - i0;
       return speeds[i0] * (1 - fu) + speeds[i1] * fu;
     };
     for (let i = 0; i < M; i++) {
       const u = i / (M - 1);
-      curve.getPoint(u, p); this._res[i].copy(p);
-      curve.getTangent(u, tan).normalize();
+      const uu = u * span;
+      curve.getPoint(uu, p);
+      curve.getTangent(uu, tan).normalize();
       view.copy(camPos).sub(p).normalize();
       side.crossVectors(tan, view);
       if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
       side.normalize();
-      const v = Math.max(0, Math.min(1, spdAt(u)));
+      const v = Math.max(0, Math.min(1, spdAt(uu * (n - 1))));
       const accel = 0.16 + 0.84 * Math.pow(v, 1.25);              // 속도 → 가속감(느린 구간 감쇠)
       const w = this.width * (0.16 + 0.84 * Math.pow(u, 0.8)) * (0.35 + 0.75 * accel) * wK;
       const a = Math.min(1, this.alphaHead * Math.min(1, Math.max(0, u / 0.42)) * (0.25 + 0.75 * accel) * aK);
       if (a > aMax) aMax = a;
-      const o = i * 2;
-      this.pos[o * 3 + 0] = p.x - side.x * w * 0.5; this.pos[o * 3 + 1] = p.y - side.y * w * 0.5; this.pos[o * 3 + 2] = p.z - side.z * w * 0.5;
-      const o2 = (i * 2 + 1);
-      this.pos[o2 * 3 + 0] = p.x + side.x * w * 0.5; this.pos[o2 * 3 + 1] = p.y + side.y * w * 0.5; this.pos[o2 * 3 + 2] = p.z + side.z * w * 0.5;
-      for (const k of [o, o2]) {
-        this.col[k * 4 + 0] = cR; this.col[k * 4 + 1] = cG; this.col[k * 4 + 2] = cB; this.col[k * 4 + 3] = a;
-      }
+      const o = i * 6, o2 = o + 3;
+      this.pos[o] = p.x - side.x * w * 0.5; this.pos[o + 1] = p.y - side.y * w * 0.5; this.pos[o + 2] = p.z - side.z * w * 0.5;
+      this.pos[o2] = p.x + side.x * w * 0.5; this.pos[o2 + 1] = p.y + side.y * w * 0.5; this.pos[o2 + 2] = p.z + side.z * w * 0.5;
+      const co = i * 8;   // (i*2 vertices) * 4 floats
+      this.col[co] = cR; this.col[co + 1] = cG; this.col[co + 2] = cB; this.col[co + 3] = a;
+      this.col[co + 4] = cR; this.col[co + 5] = cG; this.col[co + 6] = cB; this.col[co + 7] = a;
     }
-    this.geo.attributes.position.needsUpdate = true;
-    this.geo.attributes.color.needsUpdate = true;
+    this.geo.setDrawRange(0, (M - 1) * 6);
+    this.posAttr.needsUpdate = true; this.colAttr.needsUpdate = true;
     this.mesh.visible = true;
     this.last = { boost: bt, color: [cR, cG, cB], alphaMax: aMax, widthScale: wK };
   }
@@ -605,18 +629,22 @@ function fitSplineEval(y, M, x) {
   const u = xx - i, u1 = 1 - u;
   return u1 * y[i] + u * y[i + 1] + ((u1 * u1 * u1 - u1) * M[i] + (u * u * u - u) * M[i + 1]) / 6;
 }
+// 3.14: fitParamsAt — 매 프레임 새 Vector3/객체를 만들지 않고 모듈 스코프 결과 객체 재사용
+const _fpTv = new THREE.Vector3(), _fpOut = { d: 0, target: _fpTv };
 function fitParamsAt(f) {
   const c = fit.cache, arr = c.arr, N = arr.length - 1;      // cache knots = 100 Hz grid (f / FIT_STEP)
   const fc = Math.max(0, Math.min(N, f / FIT_STEP));          // continuous knot coordinate — no rounding step
   const K = 16, sig = 2.6;                                    // Gaussian tail cut at 1e-8 → no cutoff step
   const g0 = Math.max(0, Math.ceil(fc - K)), g1 = Math.min(N, Math.floor(fc + K));
-  let sw = 0, sd = 0; const tv = new THREE.Vector3();
+  let sw = 0, sd = 0; const tv = _fpTv.set(0, 0, 0);
   for (let g = g0; g <= g1; g++) {
     const w = Math.exp(-0.5 * ((g - fc) / sig) ** 2);
     sd += w * c.env[g]; sw += w;
     tv.addScaledVector(arr[g].target, w);
   }
-  return { d: Math.max(fitSplineEval(c.dArr, c.spD, fc), sd / sw), target: tv.divideScalar(sw) };
+  _fpOut.d = Math.max(fitSplineEval(c.dArr, c.spD, fc), sd / sw);
+  tv.divideScalar(sw);
+  return _fpOut;
 }
 
 // v3.11: 은은한 카메라 오빗은 standalone 재생 중이면서 겹처보기 정렬(state.alignCfg) · lock 이 없을 때만 켜진다.
@@ -625,13 +653,16 @@ function orbitActive() {
   return !EMBED && !!state.playing && !state.alignCfg && !state.lock && !state.fastFit && !!motion && motion.N > 0;
 }
 
+// 3.14: fitCamera 전용 재사용 임시 벡터 (다른 함수와 공유하지 않음)
+const _fcDir = new THREE.Vector3(), _fcCamDir = new THREE.Vector3(), _fcRight = new THREE.Vector3(), _fcUpV = new THREE.Vector3();
+const _fcNeg = new THREE.Vector3(), _fcCamDirO = new THREE.Vector3(), _fcTFinal = new THREE.Vector3(), _fcWideT = new THREE.Vector3();
 function fitCamera() {
   if (!fit.frames || !camera) return;
   // 3.3: 좌우 반전(거울) — 반대쪽(+Z ↔ −Z)에서 보도록 방위각을 π만큼 돌린다
   const azEff = state.mirror ? state.az + Math.PI : state.az;
   if (state.lock) {
     const az0 = azEff, el0 = state.el;
-    const dir = new THREE.Vector3(Math.sin(az0) * Math.cos(el0), Math.sin(el0), Math.cos(az0) * Math.cos(el0));
+    const dir = _fcDir.set(Math.sin(az0) * Math.cos(el0), Math.sin(el0), Math.cos(az0) * Math.cos(el0));
     camera.position.copy(state.lock.p).addScaledVector(dir, state.lock.dist);
     camera.lookAt(state.lock.p);
     camera.updateMatrixWorld(true);
@@ -645,7 +676,7 @@ function fitCamera() {
   if (state.trajWide && !state.alignCfg) {
     const boxW = fitBox();
     const W = solveWideFit(azEff, state.el, state.size.w, state.size.h, boxW);
-    p = { target: W.target.clone(), d: W.d / (CAM_MARGIN * state.trajWideK) };
+    p = { target: _fcWideT.copy(W.target), d: W.d / (CAM_MARGIN * state.trajWideK) };
   } else if (state.fastFit) {
     p = solveFitFrame(Math.max(0, Math.min(fit.frames.length - 1, Math.round(f / FIT_STEP))), azEff, state.el, fitBox());
   } else {
@@ -663,9 +694,9 @@ function fitCamera() {
   }
   fit.target.copy(p.target); fit.dist = p.d;
   const az = azEff, el = state.el;
-  const camDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
-  const right = new THREE.Vector3(Math.cos(az), 0, -Math.sin(az));
-  const upV = new THREE.Vector3().crossVectors(right, camDir.clone().negate()).normalize();
+  const camDir = _fcCamDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+  const right = _fcRight.set(Math.cos(az), 0, -Math.sin(az));
+  const upV = _fcUpV.crossVectors(right, _fcNeg.copy(camDir).negate()).normalize();
   // 3.3: 겹쳐 보기 자동 정렬이 켜져 있으면 — 고정 거리(dFixed)로 표준 피규어의 월드 크기를 일정하게 유지하고,
   //       매 프레임 엉덩이 중심 x · 발바닥 y가 목표(cx, footY)에 오도록 카메라 목표만 민다.
   if (state.alignCfg) {
@@ -694,13 +725,13 @@ function fitCamera() {
   const wideK = 1;       // 3.13.1: auto-fit 거리는 solveWideFit 에서 직접 계산
   const dZ = (p.d * CAM_MARGIN * wideK) / state.zoom;        // v3.11: +9% 거리 여유 (standalone 기본 프리셋)
   const halfH = dZ * Math.tan(camera.fov * D2R / 2), halfW = halfH * camera.aspect;
-  const tFinal = p.target.clone().addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
+  const tFinal = _fcTFinal.copy(p.target).addScaledVector(right, -state.panX * halfW).addScaledVector(upV, -state.panY * halfH);
   if (state.trajWide && state.trajWideX) tFinal.x += state.trajWideX;
   // v3.11: 0..N 을 가로지르는 ±3°(총 6°) 오빗 — standalone 재생 중이고 정렬·lock 이 없을 때만
   const orbitDeg = orbitActive() ? ORBIT_SWEEP_DEG * (Math.max(0, Math.min(1, f / motion.N)) - 0.5) : 0;
   const azO = az + orbitDeg * D2R;
   const camDirO = orbitDeg === 0 ? camDir
-    : new THREE.Vector3(Math.sin(azO) * Math.cos(el), Math.sin(el), Math.cos(azO) * Math.cos(el));
+    : _fcCamDirO.set(Math.sin(azO) * Math.cos(el), Math.sin(el), Math.cos(azO) * Math.cos(el));
   state.camTarget.copy(tFinal); state.camDist = dZ;
   state.orbitDeg = orbitDeg; state.camAzDeg = +(azO / D2R).toFixed(3);
   camera.position.copy(tFinal).addScaledVector(camDirO, dZ);
@@ -708,9 +739,22 @@ function fitCamera() {
   camera.updateMatrixWorld(true);
 }
 
+// 3.14: 모바일 DPR 상한 — 일반 2.0 · 모바일/저사양 감지 시 1.5 (모바일 GPU·발열 절감, 선명도 손실 최소)
+function isLowPowerDevice() {
+  try {
+    const ua = navigator.userAgent || "";
+    const scrMin = Math.min(window.screen && window.screen.width || 9999, window.screen && window.screen.height || 9999);
+    const touchPhone = (navigator.maxTouchPoints || 0) > 0 && scrMin <= 820;
+    const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || touchPhone;
+    const lowMem = (typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4) || (typeof navigator.hardwareConcurrency === "number" && navigator.hardwareConcurrency <= 4);
+    return mobile || lowMem;
+  } catch (e) { return false; }
+}
+function dprCapFor() { return isLowPowerDevice() ? 1.5 : 2.0; }
 function resize() {
   const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  state.lowPower = isLowPowerDevice(); state.dprCap = dprCapFor();
+  const dpr = Math.min(state.dprCap, window.devicePixelRatio || 1);
   state.size = { w, h, dpr };
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
@@ -1114,68 +1158,12 @@ function ribbonSpeedNorm(speed, fk) {
 //      1.74 s(몸 앞 왼쪽 낮게 감긴 팔로스루 자세)에서 멈추고, 그 자세를 흉추 프레임 기준으로 고정한다 —
 //      라켓암이 몸을 따라 조용히 정착하는 밸런스 피니시.
 // ═══════════════════════════════════════════════════════════════════════════
-const SRV = {
-  hold: { fA: 60, fB: 240, wrist: { along: 30.0, x: -10.0, z: -2.0 }, ball: { along: 37.5, x: -10.5, z: 1.5 } },
-  smooth: { step: 0.0025, K: 12, bells: [
-    { c: 0.238, s: 0.010, w: 0.016 },     // READY→TOSS 테이크백 시작 (왼손목 방향 반전)
-    { c: 0.410, s: 0.010, w: 0.016 },     // 테이크백 바닥
-    { c: 0.700, s: 0.024, w: 0.030 },     // TOSS→TROPHY 손목 꺾임(10 ms 60~130°)
-    { c: 0.962, s: 0.016, w: 0.022 },     // TROPHY 정점 반전
-    { c: 1.095, s: 0.014, w: 0.022 },     // DROP 시작
-    { c: 1.258, s: 0.010, w: 0.016 },     // DROP 바닥
-  ] },
-  finish: { t0: 1.60, dur: 0.28, tS: 1.74 },
-  CM: 1 / 44.072,                          // cm → rig unit (1 rig unit = 44.072 cm)
-};
-const SRV_ARM_KEYS = ["el", "wr", "ix", "pk", "th", "m", "p", "butt", "head", "shaft", "normal"];
+// 3.14: 런타임 보정 LUT — switchStroke 에서 모션 로드 직후 1회 베이크한다.
+//   serve: srvSmoothArm(오른팔·손·라켓 가우시안 평활) · srvTossRollAt(왼손 손바닥 롤) / 그 외 8종: leftGripWeightAt.
+//   LUT 정의·원본 참조 구현·오차 실측은 ./serve_lut.js · tests/lut_error.mjs.
+let runtimeLuts = null;
 const SRV_ARM_PTS = { el: 14, wr: 16, ix: 20, pk: 18, th: 22 };
-
-function srvSmoothSigma(t) {
-  let s = 0;
-  for (const b of SRV.smooth.bells) { const d = (t - b.c) / b.w; s += b.s * Math.exp(-0.5 * d * d); }
-  return s;
-}
-// 오른팔·손·라켓 채널을 월드(리프트 포함) 좌표로 읽는다
-function srvArmWorldAt(t) {
-  const fr = motion.sampleAtTime(t);
-  const lift = fr.liftY || 0;
-  const G = i => new THREE.Vector3(fr.nominalPts[i].x, fr.nominalPts[i].y + lift, fr.nominalPts[i].z);
-  return {
-    el: G(14), wr: G(16), ix: G(20), pk: G(18), th: G(22),
-    m: new THREE.Vector3(fr.hand.m[0], fr.hand.m[1], fr.hand.m[2]).normalize(),
-    p: new THREE.Vector3(fr.hand.p[0], fr.hand.p[1], fr.hand.p[2]).normalize(),
-    butt: new THREE.Vector3(fr.racket.butt[0], fr.racket.butt[1], fr.racket.butt[2]),
-    head: new THREE.Vector3(fr.racket.head[0], fr.racket.head[1], fr.racket.head[2]),
-    shaft: new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize(),
-    normal: new THREE.Vector3(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]).normalize(),
-  };
-}
-// ② 국소 가우시안 시간평활 — fr 의 오른팔·손·라켓 채널을 제자리에서 바꾼다
-function srvSmoothArm(fr, t) {
-  const sig = srvSmoothSigma(t);
-  if (!(sig > 0.0012)) return;
-  const dt = SRV.smooth.step, K = SRV.smooth.K, dur = motion.duration;
-  const acc = {};
-  for (const k of SRV_ARM_KEYS) acc[k] = new THREE.Vector3();
-  let ws = 0;
-  for (let i = -K; i <= K; i++) {
-    const tk = Math.min(dur, Math.max(0, t + i * dt));
-    const wk = Math.exp(-0.5 * Math.pow(i * dt / sig, 2));
-    const a = srvArmWorldAt(tk);
-    for (const k of SRV_ARM_KEYS) acc[k].addScaledVector(a[k], wk);
-    ws += wk;
-  }
-  const lift = fr.liftY || 0;
-  for (const k of SRV_ARM_KEYS) acc[k].divideScalar(ws);
-  const setW = (i, v) => { fr.nominalPts[i] = { x: v.x, y: v.y - lift, z: v.z }; if (i === 14 || i === 16) fr.pts[i] = { x: v.x, y: v.y, z: v.z }; };
-  for (const k in SRV_ARM_PTS) setW(SRV_ARM_PTS[k], acc[k]);
-  const m = acc.m.normalize(), p = acc.p.addScaledVector(m, -acc.p.dot(m)).normalize();
-  fr.hand = { m: [m.x, m.y, m.z], p: [p.x, p.y, p.z] };
-  const sh = acc.shaft.normalize(), nm = acc.normal.addScaledVector(sh, -acc.normal.dot(sh)).normalize();
-  fr.racket.butt = acc.butt.toArray(); fr.racket.head = acc.head.toArray();
-  fr.racket.shaft = [sh.x, sh.y, sh.z]; fr.racket.normal = [nm.x, nm.y, nm.z];
-  fr.shaft = sh.clone(); fr.face = nm.clone();
-}
+function srvSmoothArm(fr, t) { srvSmoothArmLut(runtimeLuts, fr, t); }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 3.13.1: 서브 READY(f0) → TOSS(410) 왼손 손바닥 토스 레이어 (구 v4.3 srvReadyHold 대체)
@@ -1183,12 +1171,6 @@ function srvSmoothArm(fr, t) {
 //   · 왼손: 손바닥 법선 p 가 위를 향하고, 공 중심이 손바닥 정면(+p) K 위에 놓이도록 매 프레임 역산 IK.
 //     f0~: 손바닥 위 → f80~380 공이 손끝 쪽으로 굴러가며 → f410 릴리즈(측정 자세와 연속).
 //   · 릴리즈 후 f410~470 은 측정 왼팔로 짧게 블렌드.
-const SRV_TOSS = {
-  fEnd: 410, fD0: 80, fD1: 250, fRoll0: 120, fRoll1: 300, fOut0: 410, fOut1: 470,
-  K: 0.123, a0: 0.09, a1: 0.435, b0: 0.16, b1: 0.02, c0: 0.02,
-  dS: 0.045, dX: 0.002, dN: 0.095,          // f0 요크 안착 오프셋 (장축 4.5 · X 0.2 · N 4.2 cm)
-  curl: { index: [12, 16, 10], middle: [14, 18, 12], ring: [16, 20, 14], pinky: [18, 22, 14], thumb: [10, 10, 10] },
-};
 const _svT = { init: false };
 const _upV = new THREE.Vector3(0, 1, 0);
 function srvTossInit() {
@@ -1206,65 +1188,53 @@ function srvTossInit() {
   _svT.m1 = new THREE.Vector3(a1.ball[0] - sh1.x, a1.ball[1] - sh1.y, a1.ball[2] - sh1.z).normalize();
   _svT.init = true;
 }
+// 3.14: srvTossPoseAt — 매 프레임 임시 벡터를 새로 만들지 않고 전용 모듈 스코프 임시 객체를 재사용한다.
+const _tpShoL = new THREE.Vector3(), _tpShoR = new THREE.Vector3(), _tpBall = new THREE.Vector3();
+const _tpUB = new THREE.Vector3(), _tpM = new THREE.Vector3(), _tpP = new THREE.Vector3(), _tpAG = new THREE.Vector3();
+const _tpRel = new THREE.Vector3(), _tpWrist = new THREE.Vector3(), _tpDvec = new THREE.Vector3();
+const _tpSide = new THREE.Vector3(), _tpPole = new THREE.Vector3(), _tpIdx = new THREE.Vector3(), _tpLat = new THREE.Vector3();
+const _tpPinky = new THREE.Vector3(), _tpThumb = new THREE.Vector3();
+const _tpOut = { ball: _tpBall, wrist: _tpWrist, elbow: null, idx: _tpIdx, pinky: _tpPinky, thumb: _tpThumb, m: _tpM, p: _tpP, lift: 0 };
 function srvTossPoseAt(f) {
   srvTossInit();
   const raw = motion.sampleAtTime(f / motion.fps);
   const lift = raw.liftY || 0;
-  const shoL = new THREE.Vector3(raw.nominalPts[11].x, raw.nominalPts[11].y + lift, raw.nominalPts[11].z);
-  const shoR = new THREE.Vector3(raw.nominalPts[12].x, raw.nominalPts[12].y + lift, raw.nominalPts[12].z);
-  const ball = new THREE.Vector3(raw.ball[0], raw.ball[1], raw.ball[2]);
+  const shoL = _tpShoL.set(raw.nominalPts[11].x, raw.nominalPts[11].y + lift, raw.nominalPts[11].z);
+  const shoR = _tpShoR.set(raw.nominalPts[12].x, raw.nominalPts[12].y + lift, raw.nominalPts[12].z);
+  const ball = _tpBall.set(raw.ball[0], raw.ball[1], raw.ball[2]);
   const wd = 1 - smootherstep01(SRV_TOSS.fD0, SRV_TOSS.fD1, f);
   if (wd > 1e-4) ball.addScaledVector(_svT.S0, SRV_TOSS.dS * wd).addScaledVector(_svT.X0, SRV_TOSS.dX * wd).addScaledVector(_svT.N0, SRV_TOSS.dN * wd);
   const s = smootherstep01(0, 160, f);
-  const uB = ball.clone().sub(shoL).normalize();
-  const m = _svT.m0.clone().lerp(uB, s).normalize();
-  const p = _upV.clone().addScaledVector(m, -_upV.dot(m)).normalize();
-  const aG = new THREE.Vector3().crossVectors(p, m).normalize();
+  const uB = _tpUB.copy(ball).sub(shoL).normalize();
+  const m = _tpM.copy(_svT.m0).lerp(uB, s).normalize();
+  const p = _tpP.copy(_upV).addScaledVector(m, -_upV.dot(m)).normalize();
+  const aG = _tpAG.crossVectors(p, m).normalize();
   const u = smootherstep01(SRV_TOSS.fRoll0, SRV_TOSS.fRoll1, f);
   const ub = smootherstep01(SRV_TOSS.fRoll1, SRV_TOSS.fEnd, f);
   const a = SRV_TOSS.a0 + (SRV_TOSS.a1 - SRV_TOSS.a0) * u;
   const b = SRV_TOSS.b0 + (SRV_TOSS.b1 - SRV_TOSS.b0) * ub + 0.03 * u * (1 - ub), c = SRV_TOSS.c0 * (1 - u);
-  const rel = new THREE.Vector3().addScaledVector(m, a).addScaledVector(p, b).addScaledVector(aG, c);
-  const wrist = ball.clone().sub(rel);
-  const dvec = wrist.clone().sub(shoL); const dist = dvec.length();
+  const rel = _tpRel.set(0, 0, 0).addScaledVector(m, a).addScaledVector(p, b).addScaledVector(aG, c);
+  const wrist = _tpWrist.copy(ball).sub(rel);
+  const dvec = _tpDvec.copy(wrist).sub(shoL); const dist = dvec.length();
   const maxR = (DIM.upperArm + DIM.foreArm) * 0.995;
   if (dist > maxR) wrist.copy(shoL).addScaledVector(dvec, maxR / dist);   // 손목만 한계로 (공 위치는 보존)
-  const side = new THREE.Vector3().subVectors(shoL, shoR).normalize();
-  const pole = new THREE.Vector3(0, -0.85, 0).addScaledVector(side, 0.50).normalize();
+  const side = _tpSide.subVectors(shoL, shoR).normalize();
+  const pole = _tpPole.set(0, -0.85, 0).addScaledVector(side, 0.50).normalize();
   const ik = solveTwoBoneIK(shoL, wrist, DIM.upperArm, DIM.foreArm, pole);
   const tipLen = DIM.handLen;
-  const idx = wrist.clone().addScaledVector(m, tipLen);
-  const lat = new THREE.Vector3().crossVectors(m, _upV);
+  const idx = _tpIdx.copy(wrist).addScaledVector(m, tipLen);
+  const lat = _tpLat.crossVectors(m, _upV);
   if (lat.lengthSq() < 1e-6) lat.set(1, 0, 0);
   lat.normalize();
-  const pinky = wrist.clone().addScaledVector(m, tipLen * 0.8).addScaledVector(lat, 0.08);
-  const thumb = wrist.clone().addScaledVector(m, tipLen * 0.45).addScaledVector(lat, -0.12);
-  return { ball, wrist, elbow: ik.elbow, idx, pinky, thumb, m, p, lift };
+  const pinky = _tpPinky.copy(wrist).addScaledVector(m, tipLen * 0.8).addScaledVector(lat, 0.08);
+  const thumb = _tpThumb.copy(wrist).addScaledVector(m, tipLen * 0.45).addScaledVector(lat, -0.12);
+  _tpOut.elbow = ik.elbow; _tpOut.lift = lift;
+  return _tpOut;
 }
 // 릴리즈 이후(410~1300): 손 방향은 측정 데이터(P19−P15)를 따르되, 손바닥 롤은 릴리즈 자세에서 평행이송해
 //   applyPose 최소회전 롤이 만드는 180° 급반전(손바닥 뒤집힘)을 막는다. 1150→1300 에서 측정 롤로 블렌드.
-const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
-function srvTossRollAt(f) {
-  srvTossInit();
-  const m410 = _svT.m1;
-  const p = _upV.clone().addScaledVector(m410, -_upV.dot(m410)).normalize();
-  const mPrev = m410.clone();
-  const hi = Math.min(f, 1300);
-  for (let g = 415; g <= hi; g += 5) {
-    const fr = motion.sampleAtTime(g / motion.fps);
-    const a = fr.nominalPts[15], b = fr.nominalPts[19];
-    const m = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
-    if (m.lengthSq() < 1e-8) continue;
-    m.normalize();
-    _q1.setFromUnitVectors(mPrev, m);
-    p.applyQuaternion(_q1);
-    p.addScaledVector(m, -p.dot(m));
-    if (p.lengthSq() < 1e-8) p.copy(_upV).addScaledVector(m, -m.y);
-    p.normalize();
-    mPrev.copy(m);
-  }
-  return { m: mPrev, p: p };
-}
+// 3.14: srvTossRollAt — 200Hz LUT(쿼터니언 SLERP 보간) 조회 O(1). (원본 누적 루프는 serve_lut.js 의 srvTossRollRef)
+function srvTossRollAt(f) { return srvTossRollLut(runtimeLuts, f); }
 function srvTossPalm(fr, f) {
   if (f > 1300) return;
   const lift = fr.liftY || 0;
@@ -1296,33 +1266,8 @@ function srvTossPalm(fr, f) {
   }
 }
 
-// ── 3.13.1: 왼손 그립 가중치 (핸들~목 범위 게이트 · 시간 제로위상 평활) ───────────────
-function leftGripWeightGeom(fr) {
-  const rk = fr.racket;
-  if (!rk || !fr.nominalPts) return 0;
-  const B = new THREE.Vector3(rk.butt[0], rk.butt[1], rk.butt[2]);
-  const S = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
-  const q = fr.nominalPts[15];
-  const W = new THREE.Vector3(q.x, q.y + (fr.liftY || 0), q.z);
-  const rel = W.clone().sub(B);
-  const along = rel.dot(S);
-  const perp = rel.addScaledVector(S, -along).length();
-  const wBase = leftGripWeight(perp);
-  const hi = RACKET_DIM.armY1 * DIM.racketScale + 0.02;
-  const gate = smootherstep01(-0.06, 0.02, along) * (1 - smootherstep01(hi, hi + 0.10, along));
-  return wBase * gate;
-}
-function leftGripWeightAt(f) {
-  const step = 15, K = 8, sig = 45;
-  let acc = 0, ws = 0;
-  for (let k = -K; k <= K; k++) {
-    const ff = Math.max(0, Math.min(motion.N, f + k * step));
-    const frs = motion.sampleAtTime(ff / motion.fps);
-    const wk = Math.exp(-0.5 * Math.pow(k * step / sig, 2));
-    acc += wk * leftGripWeightGeom(frs); ws += wk;
-  }
-  return acc / ws;
-}
+// ── 3.14: 왼손 그립 가중치 — 1ms LUT 조회 O(1). (원본 σ45ms 가우시안 루프는 serve_lut.js 의 leftGripWeightRef)
+function leftGripWeightAt(f) { return leftGripWeightLut(runtimeLuts, f); }
 
 // ③ FINISH 출렁임 감쇠 — 흉추 프레임 기준 시간 정지(1.60 → 1.74 s 감속, 이후 고정)
 function srvFinishWarp(t) {
@@ -1406,6 +1351,37 @@ function buildServeViewRibbon(m) {
   m.viewHeadAt = (f) => { const h = serveViewAt(f).racket.head; return [h[0], h[1], h[2]]; };
 }
 
+// 3.14: renderSceneAt 전용 재사용 임시 객체 (함수 안에서만 쓰고 다른 함수와 공유하지 않는다)
+const _rsSg = new THREE.Vector3(), _rsNk = new THREE.Vector3(), _rsXk = new THREE.Vector3();
+const _rsY = new THREE.Vector3(), _rsZ = new THREE.Vector3(), _rsX = new THREE.Vector3(), _rsM4 = new THREE.Matrix4();
+const _rsBall = new THREE.Vector3();
+// 리본 샘플 풀 — 매 프레임 Vector3 를 새로 만들지 않는다.
+const _ribPool = [], _ribSamples = [], _ribSpeeds = [];
+function ribSet(i, x, y, z) { let v = _ribPool[i]; if (!v) v = _ribPool[i] = new THREE.Vector3(); v.set(x, y, z); _ribSamples[i] = v; }
+// 3.14: 라켓 전체 경로 리본(ribbons[2]) — 스트로크당 1회 전체 경로를 미리 계산해 두고, 프레임마다
+//       visible fraction(0..1) 만 넘겨 정적 버퍼를 갱신한다(매 프레임 재샘플·재할당 없음).
+function fullRibbonFor(m) {
+  if (!m || !m.knots) return null;
+  if (m._fullRib) return m._fullRib;
+  const Sx = m.meta.stages || {};
+  const fTk = (Sx.takeback !== undefined ? Sx.takeback : 0) - 80;
+  const fFin = (Sx.finish !== undefined ? Sx.finish : m.N) + 220;
+  const loF = Math.max(0, fTk), hiFinal = Math.min(m.N, fFin);
+  const HK2 = (currentStroke === "serve" && m.viewHeadAtKnot) ? m.viewHeadAtKnot : m.headAtKnot;
+  const SK2 = (currentStroke === "serve" && m.viewSpeedAtKnot) ? m.viewSpeedAtKnot : m.speedAtKnot;
+  const samples = [], speeds = [];
+  const kFrom = Math.max(0, Math.ceil(loF / 5)), kTo = Math.min(m.knots - 1, Math.floor(hiFinal / 5));
+  for (let k = kFrom; k <= kTo; k += 2) {
+    const o = k * 3;
+    samples.push(new THREE.Vector3(HK2[o], HK2[o + 1], HK2[o + 2]));
+    speeds.push(ribbonSpeedNorm(SK2[k], k * 5));
+  }
+  const hl2 = (currentStroke === "serve" && m.viewHeadAt) ? m.viewHeadAt(hiFinal) : m.headAt(hiFinal);
+  samples.push(new THREE.Vector3(hl2[0], hl2[1], hl2[2])); speeds.push(speeds.length ? speeds[speeds.length - 1] : 0.5);
+  m._fullRib = { loF, hiFinal, samples, speeds };
+  return m._fullRib;
+}
+
 function renderSceneAt(f, ui) {
   const t = f / motion.fps;
   fitCamera();
@@ -1416,9 +1392,9 @@ function renderSceneAt(f, ui) {
   if (fr.tossHand) { applyLeftHand(rig, fr.tossHand, fr.tossHand.w); applyLeftCurl(rig, SRV_TOSS.curl, fr.tossCurl === undefined ? 1 : fr.tossCurl); }   // 3.13.1: 서브 토스 왼손 손바닥 방향 + 컵 손가락
   else applyLeftCurl(rig, null);
   if (fr.racket) {
-    const Sg = new THREE.Vector3(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
-    const Nk = new THREE.Vector3(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]);
-    const Xk = new THREE.Vector3().crossVectors(Sg, Nk).normalize();   // v3.12: 랙 로컬 +X(폭 방향) 월드 — 왼손 목 랩용
+    const Sg = _rsSg.set(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
+    const Nk = _rsNk.set(fr.racket.normal[0], fr.racket.normal[1], fr.racket.normal[2]);
+    const Xk = _rsXk.crossVectors(Sg, Nk).normalize();   // v3.12: 랙 로컬 +X(폭 방향) 월드 — 왼손 목 랩용
     applyGripWrap(rig, Sg, fr.racket.butt, fr.racket.grip, { racketScale: DIM.racketScale });
     // v2.1: 양손 백핸드(bh2) — 왼팔 연속 2-bone IK가 왼손을 핸들에 고정(포인트는 이미 베이크된 nominal pts에 포함), 여기서는
     //       왼손 방향 + 5손가락 감기를 적용한다. 손목↔핸들 거리 기반 가중치: 붙어 있으면 1(≤4.6 cm), 늦은 피니시 릴리스에서 0(≥7.0 cm).
@@ -1439,14 +1415,14 @@ function renderSceneAt(f, ui) {
 
   const rk = fr.racket;
   if (rk) {
-    const Y = new THREE.Vector3(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
-    const Z = new THREE.Vector3(rk.normal[0], rk.normal[1], rk.normal[2]);
+    const Y = _rsY.set(rk.shaft[0], rk.shaft[1], rk.shaft[2]).normalize();
+    const Z = _rsZ.set(rk.normal[0], rk.normal[1], rk.normal[2]);
     Z.addScaledVector(Y, -Z.dot(Y));
     if (Z.lengthSq() < 1e-8) { Z.set(0, 0, 1); Z.addScaledVector(Y, -Y.z); }
     Z.normalize();
-    const X = new THREE.Vector3().crossVectors(Y, Z).normalize();
+    const X = _rsX.crossVectors(Y, Z).normalize();
     Z.crossVectors(X, Y).normalize();
-    racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z));
+    racket.quaternion.setFromRotationMatrix(_rsM4.makeBasis(X, Y, Z));
     racket.position.set(rk.butt[0], rk.butt[1], rk.butt[2]);
     racket.scale.setScalar(rk.scale || motion.meta.handGrip ? DIM.racketScale : DIM.racketScale);
     racket.visible = true;
@@ -1498,52 +1474,43 @@ function renderSceneAt(f, ui) {
   state.impactBoost = impactBoost;
   if (span > 0 && f > 1) {
     // v4.1: ribbon samples are the 5 ms knot head positions (precomputed) + the exact live point at f
+    // 3.14: 샘플은 풀(_ribPool) 재사용 — new THREE.Vector3 없음.
     const hi = Math.min(motion.N, f);
     const lo = Math.max(0, f - span);
-    const samples = [], speeds = [];
+    let nS = 0;
     const step = 5, K = motion.knots;               // 5 ms = one spline knot
     const k0 = Math.ceil(lo / step), k1 = Math.floor(hi / step);
     const HK = (currentStroke === "serve" && motion.viewHeadAtKnot) ? motion.viewHeadAtKnot : motion.headAtKnot;
     const SK = (currentStroke === "serve" && motion.viewSpeedAtKnot) ? motion.viewSpeedAtKnot : motion.speedAtKnot;
     for (let k = Math.max(0, k0); k <= Math.min(K - 1, k1); k++) {
       const o = k * 3;
-      samples.push(new THREE.Vector3(HK[o], HK[o + 1], HK[o + 2]));
-      speeds.push(ribbonSpeedNorm(SK[k], k * step));
+      ribSet(nS, HK[o], HK[o + 1], HK[o + 2]);
+      _ribSpeeds[nS] = ribbonSpeedNorm(SK[k], k * step); nS++;
     }
     const hl = (currentStroke === "serve" && motion.viewHeadAt) ? motion.viewHeadAt(hi) : motion.headAt(hi);
-    samples.push(new THREE.Vector3(hl[0], hl[1], hl[2]));
-    speeds.push(speeds.length ? speeds[speeds.length - 1] : 0);
-    if (samples.length >= 2) {
-      ribbons[0].update(samples, camPosTmp, speeds);
-      ribbons[1].update(samples, camPosTmp, speeds, impactBoost);
+    ribSet(nS, hl[0], hl[1], hl[2]);
+    _ribSpeeds[nS] = nS > 0 ? _ribSpeeds[nS - 1] : 0; nS++;
+    _ribSamples.length = nS;
+    if (nS >= 2) {
+      ribbons[0].update(_ribSamples, camPosTmp, _ribSpeeds);
+      ribbons[1].update(_ribSamples, camPosTmp, _ribSpeeds, impactBoost);
     } else { ribbons[0].hide(); ribbons[1].hide(); }
   } else { ribbons[0].hide(); ribbons[1].hide(); state.ribbonClamp = null; }
 
   // 3.13: 라켓 궤적 전체 경로 리본 — 테이크백 → 드롭 → 임팩트(가속 구간 강조) → 피니시까지 한 줄로 보여준다
+  // 3.14: 전체 경로는 스트로크당 1회 precompute(fullRibbonFor) — 프레임마다 fraction 만 넘겨 정적 버퍼 + setDrawRange 갱신.
   if (ribbons[2] && motion && motion.knots) {
-    const Sx = motion.meta.stages || {};
-    const fTk = (Sx.takeback !== undefined ? Sx.takeback : 0) - 80;
-    const fFin = (Sx.finish !== undefined ? Sx.finish : motion.N) + 220;
-    const loF = Math.max(0, fTk), hiF = Math.min(motion.N, Math.min(f, fFin));
-    if (f >= loF + 30 && hiF > loF + 30) {
-      const HK2 = (currentStroke === "serve" && motion.viewHeadAtKnot) ? motion.viewHeadAtKnot : motion.headAtKnot;
-      const SK2 = (currentStroke === "serve" && motion.viewSpeedAtKnot) ? motion.viewSpeedAtKnot : motion.speedAtKnot;
-      const smp = [], spd = [];
-      const kFrom = Math.max(0, Math.ceil(loF / 5)), kTo = Math.min(motion.knots - 1, Math.floor(hiF / 5));
-      for (let k = kFrom; k <= kTo; k += 2) {
-        const o = k * 3;
-        smp.push(new THREE.Vector3(HK2[o], HK2[o + 1], HK2[o + 2]));
-        spd.push(ribbonSpeedNorm(SK2[k], k * 5));
-      }
-      const hl2 = (currentStroke === "serve" && motion.viewHeadAt) ? motion.viewHeadAt(hiF) : motion.headAt(hiF);
-      smp.push(new THREE.Vector3(hl2[0], hl2[1], hl2[2])); spd.push(spd.length ? spd[spd.length - 1] : 0.5);
-      if (smp.length >= 2) ribbons[2].update(smp, camPosTmp, spd, impactBoost * 0.7); else ribbons[2].hide();
+    const full = fullRibbonFor(motion);
+    const loF = full ? full.loF : 0;
+    const hiF = full ? Math.min(full.hiFinal, f) : 0;
+    if (full && f >= loF + 30 && hiF > loF + 30) {
+      ribbons[2].update(full.samples, camPosTmp, full.speeds, impactBoost * 0.7, (hiF - loF) / Math.max(1e-6, full.hiFinal - loF));
     } else ribbons[2].hide();
   }
 
   if (ui) {
     updateStageUI(stageIndexForFrame(f));
-    updateOverlay(fr, new THREE.Vector3(bp[0], bp[1], bp[2]), st);
+    updateOverlay(fr, _rsBall.set(bp[0], bp[1], bp[2]), st);
     updateTransportUI();
   }
   if (!state.glLost) renderer.render(scene, camera);
@@ -2330,6 +2297,7 @@ async function switchStroke(id) {
   currentStroke = id;
   motion = data.motion;
   STAGES = data.stages;
+  runtimeLuts = buildRuntimeLuts(motion);   // 3.14: 런타임 보정 LUT 1회 베이크 (O(1) 조회)
   if (id === "serve" && motion.knots && !motion.viewHeadAtKnot) buildServeViewRibbon(motion);
   fit.frames = null; fit.cache = null;
   buildFitPoints();
@@ -2344,12 +2312,118 @@ async function switchStroke(id) {
   return id;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 3.14: WebGL 미지원/생성 실패 시 2D 스켈레톤 폴백 뷰
+//   · 무한 로딩 스피너 대신 루트 standard_motion.json(서브 실측 3D world 121프레임)을 읽어
+//     깔끔한 2D Canvas 스켈레톤으로 그린다. 재생/일시정지 버튼 + 안내 1줄.
+// ═══════════════════════════════════════════════════════════════════════════
+const FB_EDGES = [[0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10], [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19], [12, 14], [14, 16], [16, 18], [16, 20], [16, 22], [18, 20], [11, 23], [12, 24], [23, 24], [23, 25], [24, 26], [25, 27], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32]];
+const fb = { canvas: null, ctx: null, frames: null, fps: 40, dur: 3, playing: false, t0: 0, last: 0, W: 0, H: 0, scale: 1, cx: 0, cy: 0, started: false };
+function fbRaw(p) { return [p[0] + 0.28 * (p[2] || 0), p[1]]; }
+function fbProject(p) { const q = fbRaw(p); return [fb.cx + q[0] * fb.scale, fb.cy + q[1] * fb.scale]; }
+function fbFit() {
+  if (!fb.frames) return;
+  let mnx = 1e9, mxx = -1e9, mny = 1e9, mxy = -1e9;
+  for (const fr of fb.frames) { const w = fr.wlm || fr.lm; if (!w) continue; for (const p of w) { const q = fbRaw(p); if (q[0] < mnx) mnx = q[0]; if (q[0] > mxx) mxx = q[0]; if (q[1] < mny) mny = q[1]; if (q[1] > mxy) mxy = q[1]; } }
+  const rw = fb.W * 0.84, rh = fb.H * 0.62;
+  const bw = Math.max(1e-3, mxx - mnx), bh = Math.max(1e-3, mxy - mny);
+  fb.scale = Math.min(rw / bw, rh / bh);
+  fb.cx = fb.W / 2 - ((mnx + mxx) / 2) * fb.scale; fb.cy = fb.H * 0.45 - ((mny + mxy) / 2) * fb.scale;
+}
+function fbDraw(t) {
+  const ctx = fb.ctx; if (!ctx || !fb.frames) return;
+  const W = fb.W, H = fb.H;
+  ctx.clearRect(0, 0, W, H);
+  // 배경(다크 스튜디오) + 바닥선
+  const g = ctx.createRadialGradient(W / 2, H * 0.38, 10, W / 2, H * 0.38, Math.max(W, H) * 0.75);
+  g.addColorStop(0, "#1c2632"); g.addColorStop(0.5, "#0d141d"); g.addColorStop(1, "#05070b");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const n = fb.frames.length;
+  const idx = Math.max(0, Math.min(n - 1, Math.floor(t * fb.fps) % n));
+  const fr = fb.frames[idx]; const w = fr.wlm || fr.lm; if (!w) return;
+  const pos = w.map(p => fbProject(p));
+  // 바닥 그림자
+  let footX = 0, footY = -1e9; for (const i of [27, 28, 29, 30, 31, 32]) { if (pos[i]) { footX += pos[i][0] / 6; footY = Math.max(footY, pos[i][1]); } }
+  ctx.save(); ctx.strokeStyle = "rgba(168,208,255,.28)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(W * 0.08, footY + 2); ctx.lineTo(W * 0.92, footY + 2); ctx.stroke();
+  const sh = ctx.createRadialGradient(footX, footY + 2, 2, footX, footY + 2, Math.min(W, H) * 0.16);
+  sh.addColorStop(0, "rgba(0,0,0,.55)"); sh.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = sh;
+  ctx.beginPath(); ctx.ellipse(footX, footY + 2, Math.min(W, H) * 0.16, Math.min(W, H) * 0.035, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // 뼈대
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.shadowColor = "rgba(204,255,0,.75)"; ctx.shadowBlur = 10;
+  ctx.strokeStyle = "#ccff00"; ctx.lineWidth = Math.max(2.5, Math.min(W, H) * 0.007);
+  for (const [a, b] of FB_EDGES) {
+    if (!pos[a] || !pos[b]) continue;
+    ctx.beginPath(); ctx.moveTo(pos[a][0], pos[a][1]); ctx.lineTo(pos[b][0], pos[b][1]); ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#f7ffd4";
+  for (let i = 0; i < pos.length; i++) {
+    if (i >= 11 && i <= 22) continue;          // 손가락 점은 생략(깔끔하게)
+    const r = (i === 0 || i === 11 || i === 12 || i === 23 || i === 24 || i === 25 || i === 26 || i === 27 || i === 28) ? 4.5 : 3;
+    ctx.beginPath(); ctx.arc(pos[i][0], pos[i][1], r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+function showFallback2D(reason) {
+  if (state.fallback2d) return;
+  state.fallback2d = true; state.error = String(reason || "WebGL 사용 불가");
+  document.body.classList.add("fb2d");
+  if (loadingEl) loadingEl.classList.add("hide");
+  const app = document.getElementById("app");
+  const cv = document.createElement("canvas"); cv.id = "fb2d"; cv.setAttribute("role", "img"); cv.setAttribute("aria-label", "2D 스켈레톤 폴백 — 서브 표준 동작");
+  const vig = document.getElementById("vignette");
+  app.insertBefore(cv, vig || null);
+  fb.canvas = cv; fb.ctx = cv.getContext("2d");
+  const ui = document.createElement("div"); ui.id = "fbUi"; ui.setAttribute("role", "region"); ui.setAttribute("aria-label", "2D 스켈레톤 폴백");
+  ui.innerHTML = '<p id="fbNote">WebGL을 쓸 수 없어 2D 스켈레톤으로 보여 드려요 · 서브 준비 → 임팩트 → 마무리</p><button type="button" id="fbPlay" aria-label="재생/일시정지" aria-pressed="true">❚❚</button>';
+  app.appendChild(ui);
+  const noteEl = ui.querySelector("#fbNote"), playEl = ui.querySelector("#fbPlay");
+  const setPlay = (on) => { fb.playing = !!on; playEl.textContent = fb.playing ? "❚❚" : "▶"; playEl.setAttribute("aria-pressed", fb.playing ? "true" : "false"); if (fb.playing) fb.t0 = performance.now() - fb.last * 1000; };
+  playEl.addEventListener("click", () => setPlay(!fb.playing));
+  const fitAll = () => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    fb.W = Math.max(2, window.innerWidth); fb.H = Math.max(2, window.innerHeight);
+    cv.width = Math.round(fb.W * dpr); cv.height = Math.round(fb.H * dpr);
+    fb.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fbFit(); fbDraw(fb.last);
+  };
+  window.addEventListener("resize", fitAll);
+  fetch("../standard_motion.json").then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(j => {
+    const m = j && j.motions && (j.motions.serve || j.motions[Object.keys(j.motions)[0]]);
+    if (!m || !Array.isArray(m.frames) || !m.frames.length) throw new Error("프레임 없음");
+    fb.frames = m.frames; fb.fps = m.fps || 40; fb.dur = m.frames.length / fb.fps;
+    fitAll();
+    setPlay(true);
+    fb.last = 0.9; fbDraw(fb.last);
+    if (!fb.started) {
+      fb.started = true;
+      const loop = (now) => {
+        requestAnimationFrame(loop);
+        if (!fb.playing) return;
+        fb.last = ((now - fb.t0) / 1000) % fb.dur;
+        fbDraw(fb.last);
+      };
+      requestAnimationFrame(loop);
+    }
+  }).catch(() => { if (noteEl) noteEl.textContent = "2D 스켈레톤 데이터를 불러오지 못했어요 — 인터넷 연결을 확인해 주세요"; });
+}
+
 // ── 초기화 ───────────────────────────────────────────────────────────────────
 async function init() {
   try {
+    // 3.14: WebGL 컨텍스트를 먼저 확인 — 미지원/차단이면 무한 스피너 대신 2D 스켈레톤 폴백.
+    const probe = document.createElement("canvas");
+    const glProbe = probe.getContext("webgl2") || probe.getContext("webgl") || probe.getContext("experimental-webgl");
+    if (!glProbe) throw new Error("WebGL context unavailable");
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance", preserveDrawingBuffer: true });   // 180° shutter sub-frame accumulation needs preserveDrawingBuffer
   } catch (e) {
-    state.error = String((e && e.message) || e); loadingEl.querySelector("#loadingText").textContent = "WebGL을 시작할 수 없습니다: " + state.error; return;
+    // 3.14: WebGL 미지원/생성 실패 → 2D Canvas 스켈레톤 폴백 뷰 (standard_motion.json)
+    showFallback2D(String((e && e.message) || e));
+    return;
   }
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -2633,6 +2707,8 @@ function computeAlign(target) {
 window.__pro = {
   ready: () => state.ready,
   error: () => state.error,
+  fallback2d: () => !!state.fallback2d,
+  lut: () => lutInfo(runtimeLuts),
   glLost: () => !!state.glLost,
   strokes: () => STROKES.map(s => ({ id: s.id, ko: s.ko, en: s.en })),
   stroke: () => currentStroke,
@@ -3242,7 +3318,8 @@ window.__pro = {
       racketShaft: fr ? fr.shaft.toArray().map(v => +v.toFixed(4)) : null,
       racketNormal: fr ? fr.face.toArray().map(v => +v.toFixed(4)) : null,
       ball: fr ? fr.ball.map(v => +v.toFixed(4)) : null,
-      groundY, bodyTris: renderer.info.render.triangles, drawCalls: renderer.info.render.calls,
+      groundY, bodyTris: renderer && renderer.info ? renderer.info.render.triangles : 0, drawCalls: renderer && renderer.info ? renderer.info.render.calls : 0,
+      dprCap: state.dprCap || null, lowPower: state.lowPower === undefined ? null : state.lowPower, fallback2d: !!state.fallback2d,
       presets: Object.keys(PRESETS).map(k => ({ key: k, az: PRESETS[k].az }))
     };
   },
@@ -3355,7 +3432,10 @@ function clampN(v) { return Math.max(0, Math.min(motion ? motion.N : 0, v)); }
 
 requestAnimationFrame(tick);
 init().catch(e => {
-  state.error = String((e && e.stack) || e);
+  const msg = String((e && e.stack) || e);
+  // 3.14: 초기화 중 WebGL 관련 실패도 2D 스켈레톤 폴백으로
+  if (/webgl|context/i.test(msg) && !state.ready && !state.fallback2d) { showFallback2D(msg); console.warn(e); return; }
+  state.error = msg;
   const t = document.getElementById("loadingText");
   if (t) t.textContent = "불러오기 실패: " + state.error;
   console.error(e);
