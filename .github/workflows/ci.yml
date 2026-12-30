@@ -1,0 +1,25 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: CI check (구문 · .bin 헤더/노트 수 · 버전/문구 · 민감정보)
+        run: node tests/ci_check.mjs
+      - name: LUT 오차 실측 (런타임 보정 LUT vs 원본, 200Hz)
+        run: node tests/lut_error.mjs --json=lut_error.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lut-error
+          path: lut_error.json
+          if-no-files-found: ignore
