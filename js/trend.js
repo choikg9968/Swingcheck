@@ -128,7 +128,7 @@ export function drillPlan(stroke, weak) {
   else if (phase >= 5) { speed = "0.5"; speedLabel = "0.5×"; }
   const strokeLabel = (STANDARD[stroke] && STANDARD[stroke].label) || stroke;
   const phrase = (phase + 1) + "단계 " + phaseLabel(phase, stroke);
-  const query = "?inapp=1&v=3.15.2&stroke=" + encodeURIComponent(stroke) + "&preset=" + preset + "&stage=" + stageKey +
+  const query = "?inapp=1&v=3.15.3&stroke=" + encodeURIComponent(stroke) + "&preset=" + preset + "&stage=" + stageKey +
     "&speed=" + speed + (slowmo ? "&slowmo=1" : "") + "&play=1";
   return {
     stroke: stroke, strokeLabel: strokeLabel, preset: preset, presetLabel: presetLabel,
