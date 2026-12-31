@@ -4,7 +4,10 @@
 //   2) serve3d/data/*.bin 헤더·노트 수 일치 검사 (json buffer.knots × floatsPerFrame × 4 = bin 바이트)
 //   3) 버전·문구 정합성 (3.15 · 시점 프리셋 6종 · 배속 0.08×~1.0× · 9동작 · 3.15 시점 잠금/마이 추세 표지)
 //   4) 민감정보 0건 검사 (토큰·개인키·비밀번호 하드코딩)
+//   5) human.glb 구조·리그 지문 검사 (53본 이름 · 바인드 자세 지문 · 정점/인덱스 형식 · 경량화 상태 · 오프라인 의존성)
+//   ※ 채점 회귀(점수·순위)는 tests/score_regression.mjs 가 따로 담당하고, 이 파일이 아래 1b) 단계에서 실행한다(CI 는 기존처럼 node tests/ci_check.mjs 한 줄).
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -36,6 +39,17 @@ for (const f of jsFiles) {
   ok(r.status === 0, `node --check 실패: ${rel(f)}\n${(r.stderr || "").slice(0, 400)}`);
 }
 notes.push(`node --check: ${jsFiles.length}개 JS 통과`);
+
+// ── 1b) 채점 회귀 테스트 (tests/score_regression.mjs) ─────────────────────────
+// 채점 수식(judge 경계·q 곡선·바닥·측정 참고) + 실영상 픽스처(이슈 #1 정면 프로 서브 등)
+// + 합성 변형(경직·어깨 회전 부족·임팩트 오류)의 점수·순위 회귀. 별도 프로세스로 돌려 결과만 모은다.
+{
+  const r = spawnSync(process.execPath, [path.join(ROOT, "tests", "score_regression.mjs")], { encoding: "utf8", timeout: 120000 });
+  const out = (r.stdout || "").trim().split(/\r?\n/).filter(Boolean);
+  const lastLine = out[out.length - 1] || "";
+  ok(r.status === 0, `채점 회귀 테스트 실패 (tests/score_regression.mjs)\n${(r.stdout || "").slice(-1200)}\n${(r.stderr || "").slice(-600)}`);
+  notes.push("채점 회귀: " + (lastLine.match(/\d+건 모두 통과/) ? lastLine.replace(/^PASS — /, "") : lastLine.slice(0, 90)));
+}
 
 // ── 2) .bin 헤더·노트 수 일치 ────────────────────────────────────────────────
 const dataDir = path.join(ROOT, "serve3d", "data");
@@ -155,6 +169,72 @@ for (const f of textFiles) {
 }
 ok(secretHits.length === 0, "민감정보 의심 " + secretHits.length + "건:\n  " + secretHits.slice(0, 10).join("\n  "));
 notes.push(`민감정보 검사: ${textFiles.length}개 파일 · 0건`);
+
+// ── 5) human.glb 구조 · 53본 리그 지문 ─────────────────────────────────────
+// 3.15.1 경량화(용접·UV 제거·u16 인덱스·법선 int8) 후에도 리그(스켈레톤)는 바이트 단위로 같아야 한다.
+// 리그 지문 = skin.joints 순서의 노드 TRS/계층 JSON + inverseBindMatrices 바이트의 SHA-256.
+const GLB_PATH = path.join(ROOT, "models", "human.glb");
+const GLB_SIZE_MAX = 3100000;                         // 경량화 전 4,994,820 → 현재 2,588,044
+const GLB_SKEL_FP = "2070cd9f28e64d29e0e1fe7d19635f5e5772ad43b1c3571df2938a4f456dda7b";
+const GLB_VERTS = 53514, GLB_TRIS = 107024;
+ok(existsSync(GLB_PATH), "누락: models/human.glb");
+if (existsSync(GLB_PATH)) {
+  const gbuf = readFileSync(GLB_PATH);
+  ok(gbuf.length <= GLB_SIZE_MAX, `human.glb 가 너무 큼 (${gbuf.length} B > ${GLB_SIZE_MAX})`);
+  ok(gbuf.readUInt32LE(0) === 0x46546C67 && gbuf.readUInt32LE(4) === 2 && gbuf.readUInt32LE(8) === gbuf.length, "human.glb 헤더(magic/버전/길이) 불일치");
+  const jlen = gbuf.readUInt32LE(12);
+  ok(gbuf.readUInt32LE(16) === 0x4E4F534A, "human.glb 첫 청크가 JSON 이 아님");
+  let gj = null;
+  try { gj = JSON.parse(gbuf.subarray(20, 20 + jlen).toString("utf8")); } catch (e) { ok(false, "human.glb JSON 청크 파싱 실패: " + e.message); }
+  if (gj) {
+    const binOff = 20 + jlen + 8;
+    const gbin = gbuf.subarray(binOff);
+    ok(gj.meshes && gj.meshes.length === 1 && gj.meshes[0].primitives.length === 1, `human.glb 메시/프리미티브 수 (${gj.meshes && gj.meshes.length})`);
+    const prim = gj.meshes[0].primitives[0];
+    const A = prim.attributes, acc = gj.accessors;
+    ok(Object.keys(A).sort().join(",") === "JOINTS_0,NORMAL,POSITION,WEIGHTS_0", `human.glb 속성 구성이 다름 (${Object.keys(A).join(",")}) — TEXCOORD_0 없음(재질에 map 없음)`);
+    const posA = acc[A.POSITION];
+    ok(posA.componentType === 5126 && posA.type === "VEC3" && posA.count === GLB_VERTS, `POSITION accessor (float32 VEC3 × ${GLB_VERTS}) 불일치`);
+    ok(Array.isArray(posA.min) && Array.isArray(posA.max) && Math.abs(posA.min[1] - 0.00072479) < 1e-6 && Math.abs(posA.max[1] - 1.6810489) < 1e-6, "POSITION min/max(키 ~1.681m) 불일치");
+    ok(acc[A.NORMAL].componentType === 5120 && acc[A.NORMAL].normalized === true && acc[A.NORMAL].count === GLB_VERTS, "NORMAL(int8 정규화) 불일치");
+    ok(acc[A.WEIGHTS_0].componentType === 5126 && acc[A.WEIGHTS_0].count === GLB_VERTS, "WEIGHTS_0(float32 — 스키닝 비트 동일) 불일치");
+    ok(acc[A.JOINTS_0].componentType === 5121 && acc[A.JOINTS_0].count === GLB_VERTS, "JOINTS_0(uint8) 불일치");
+    ok(acc[prim.indices].componentType === 5123 && acc[prim.indices].count === GLB_TRIS * 3, `인덱스(u16 × ${GLB_TRIS * 3}) 불일치`);
+    ok(!gj.animations || gj.animations.length === 0, "human.glb 에 애니메이션이 생김");
+    ok(!gj.images && !gj.textures && !gj.samplers, "human.glb 에 텍스처/이미지가 생김");
+    ok(gj.buffers.length === 1 && !gj.buffers[0].uri && gj.buffers[0].byteLength <= gbin.length, "human.glb 버퍼가 외부 URI 이거나 길이 불일치");
+    ok(JSON.stringify(gj.extensionsUsed || []) === JSON.stringify(["KHR_mesh_quantization"]) && JSON.stringify(gj.extensionsRequired || []) === JSON.stringify(["KHR_mesh_quantization"]), `human.glb 확장 선언 불일치 (${JSON.stringify(gj.extensionsUsed)})`);
+    // 53본 리그 — rig.js 의 BONES + FINGERS_R + FINGERS_L 이 전부 glb 노드에 있고, skin joints 와 1:1
+    const skin = gj.skins && gj.skins[0];
+    ok(skin && skin.joints.length === 53, `human.glb skin joints 수가 53 이 아님 (${skin && skin.joints.length})`);
+    if (skin) {
+      const jointNames = skin.joints.map(i => gj.nodes[i].name);
+      const rigSrc = readFileSync(path.join(ROOT, "serve3d", "js", "rig.js"), "utf8");
+      const arrNames = (name) => { const m = rigSrc.match(new RegExp("const " + name + " = \\[([\\s\\S]*?)\\];")); return m ? [...m[1].matchAll(/"([a-z0-9_]+)"/g)].map(x => x[1]) : []; };
+      const rigBones = [...arrNames("BONES"), ...arrNames("FINGERS_R"), ...arrNames("FINGERS_L")];
+      ok(rigBones.length === 52, `rig.js 본 목록 파싱 실패 (${rigBones.length})`);
+      const missing = rigBones.filter(n => !jointNames.includes(n));
+      ok(missing.length === 0, `rig.js 본이 human.glb 에 없음: ${missing.join(",")}`);
+      const extra = jointNames.filter(n => !rigBones.includes(n));
+      ok(extra.length === 1 && extra[0] === "Root", `skin joints 에 예상 밖 본: ${extra.join(",")}`);
+      ok(skin.inverseBindMatrices !== undefined && acc[skin.inverseBindMatrices].count === 53, "inverseBindMatrices(53) 없음");
+      const ibA = acc[skin.inverseBindMatrices], ibV = gj.bufferViews[ibA.bufferView];
+      const ibOff = (ibV.byteOffset || 0) + (ibA.byteOffset || 0);
+      const skNodes = skin.joints.map(i => { const n = gj.nodes[i]; const o = {}; for (const k of ["name", "rotation", "translation", "scale", "matrix", "children"]) if (k in n) o[k] = n[k]; return o; });
+      const h = createHash("sha256"); h.update(JSON.stringify(skNodes)); h.update(gbin.subarray(ibOff, ibOff + ibV.byteLength));
+      const fp = h.digest("hex");
+      ok(fp === GLB_SKEL_FP, `human.glb 스켈레톤 지문이 달라짐 — ${fp} (기대 ${GLB_SKEL_FP})`);
+    }
+    notes.push(`human.glb: ${gbuf.length} B · 정점 ${GLB_VERTS} · 삼각형 ${GLB_TRIS} · 53본 지문 OK (${GLB_SKEL_FP.slice(0, 12)}…)`);
+  }
+  // 오프라인 의존성 — 3D 뷰어는 CDN·DRACO/Meshopt 원격 디코더 없이 로컬 vendor 만 쓴다
+  const s3dFiles = [...walk(path.join(ROOT, "serve3d"), [".js", ".html"]), path.join(ROOT, "serve3d", "index.html")];
+  for (const f of s3dFiles) {
+    const t = readFileSync(f, "utf8");
+    ok(!/<script[^>]+src="https?:/i.test(t) && !/\bfrom\s+"https?:/i.test(t) && !/DRACOLoader|MeshoptDecoder/.test(t), `${rel(f)}: 외부 스크립트/CDN·원격 디코더 의존 발견`);
+  }
+  ok(readFileSync(path.join(ROOT, "serve3d", "js", "rig.js"), "utf8").includes("../../vendor/GLTFLoader.js"), "rig.js 가 로컬 vendor GLTFLoader 를 쓰지 않음");
+}
 
 // ── 출력 ─────────────────────────────────────────────────────────────────────
 console.log("SwingCheck 3.15 CI check");

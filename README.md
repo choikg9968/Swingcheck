@@ -21,6 +21,17 @@
 | **코트·예약 › 샵·스트링** | 용품·스트링 샵 22곳 목록·지도 |
 | **마이** | 분석 기록 · **점수 추세 그래프(최근 10회 · 종합/단계별 · 어깨·임팩트 각도 지표 추이 SVG)** · **약점 드릴 처방(3D 프리셋 바로가기 · 📺 참고 영상)** · 즐겨찾기 · 예약 카드 · 설정(저장 데이터 초기화) |
 
+### 3.15.1 자산 경량화 · 채점 회귀 테스트 (2026-12-31)
+
+- **`models/human.glb` 경량화 — 4,994,820 → 2,588,044 B (−48.2 %)**. 렌더·리그는 그대로입니다.
+  - 쓰이지 않는 `TEXCOORD_0` 제거(재질에 텍스처 맵이 없음) · UV 이음매 중복 정점 17,471개 용접(70,985 → 53,514) · 인덱스 u32→u16(321,072개) · `NORMAL` 정규화 int8(`KHR_mesh_quantization`, 최대 0.39°, 화면 픽셀 차 최대 5/255) · `WEIGHTS_0`·`POSITION` 은 float32 그대로(스키닝 비트 동일).
+  - 53본 스켈레톤 노드(이름·회전·이동·스케일·계층)와 `inverseBindMatrices` 는 바이트 단위로 같습니다(SHA-256 지문 `2070cd9f…`, CI 검사).
+  - 재생성(외부 도구·네트워크 불필요): `python3 tools/optimize_human_glb.py models/human.glb -o models/human.glb --level quant-n` · `--level lossless`(3,016,032 B, 비트 동일) · `--level quant`(1,945,892 B, −61 %)
+- **채점 회귀 테스트 `tests/score_regression.mjs`** (실행 `node tests/score_regression.mjs` · CI `node tests/ci_check.mjs` 단계에서 자동 실행, 205건)
+  - `js/core.js` 채점 수식(judge 경계 15 % · q 곡선 1/0.75/0.158/0.036 · 점수 바닥 20 · 측정 참고 제외 · 등급) 단위 검사 + 9종 이상값 100점.
+  - 실영상 픽스처 `tests/fixtures/serve_front_pro_30fps.json.gz`(정면 촬영 프로 서브 — 이슈 #1 재현: 2D 대조 없는 39점 → 측정 참고 처리 후 78점 좋아요·거짓 이탈 0) · `serve_side_stock_30fps.json.gz`(92점) · `standard_motion.json`(89점).
+  - 합성 변형 순위: 표준 포핸드 정상 98 → 경직 34 → 어깨 회전 부족 40 → 임팩트 오류 45/43 / 스톡 서브 92 → 경직 38 → 임팩트 오류 36.
+
 ### 3.15 주요 변경
 
 - **시점 자동 잠금 비교** — 분석 영상의 촬영 각도(방향 자동 판정 `az`)를 45° 프리셋(우측면 0° · 대각 45° · 정면 90° · 좌측면 180° · 후면 270° …)에 맞춰 표준 3D 카메라를 자동 정렬·잠금합니다. `🔒 시점 잠금` 토글(기본 켜짐)을 끄면 3D 화면을 끌어 자유롭게 회전하고, 다시 켜면 프리셋 각으로 복귀합니다. 임팩트 시점 보정(`sync.js` 7국면 워프) 뒤에도 잠금을 다시 적용합니다.
@@ -119,6 +130,8 @@ swingcheck-web/
 │   └── js/  style.css  index.html
 ├── models/                    human.glb (CC0) · pose_landmarker_full.task (정밀 단일 모델)
 ├── textures/                  body_std.jpg · body_me.jpg (자체 생성)
+├── tests/                     ci_check.mjs(구조·문구·민감정보·human.glb 지문) · score_regression.mjs(채점 회귀) · lut_error.mjs · fixtures/(실영상 랜드마크 픽스처 2)
+├── tools/optimize_human_glb.py  human.glb 경량화 도구(순수 Python·numpy)
 └── vendor/                    three.module.js r164 · GLTFLoader · SkeletonUtils · BufferGeometryUtils · vision_* (MediaPipe)
 ```
 
@@ -156,6 +169,7 @@ CC0 인체 리그(53본)로 리타게팅한 파생물입니다.
 - *Human base mesh with editable 53-bone rig* (`human-base-rigged.glb`) — Innerscene 3D Parts Library
   <https://www.innerscene.com/tools/library/3d-parts/human-base-mesh-with-editable-53-bone-rig-8e7c8ab1>
 - 라이선스: **CC0 1.0 Universal (퍼블릭 도메인)** — 출처 표기 의무 없음, 투명성을 위해 표기.
+- 3.15.1 경량화 파생본도 같은 CC0 — `tools/optimize_human_glb.py`(정점 용접·UV 제거·u16 인덱스·법선 int8)로 재인코딩만 했고 리그·좌표계는 원본 그대로입니다.
 
 ### 그 밖
 
