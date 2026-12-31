@@ -2,7 +2,7 @@
 // SwingCheck 3.15 CI 자체 점검 — 외부 의존성 없이 Node 24+ 에서 실행 (node tests/ci_check.mjs)
 //   1) 모든 JS 문법 검사 (node --check)
 //   2) serve3d/data/*.bin 헤더·노트 수 일치 검사 (json buffer.knots × floatsPerFrame × 4 = bin 바이트)
-//   3) 버전·문구 정합성 (3.15.1 · 시점 프리셋 6종 · 배속 0.08×~1.0× · 9동작 · 3.15 시점 잠금/마이 추세 표지 · 3.15.1 왼손 요크/추세 빈 상태)
+//   3) 버전·문구 정합성 (3.15.2 · 시점 프리셋 6종 · 배속 0.08×~1.0× · 9동작 · 3.15 시점 잠금/마이 추세 표지 · 3.15.1 왼손 요크/추세 빈 상태)
 //   4) 민감정보 0건 검사 (토큰·개인키·비밀번호 하드코딩)
 //   5) human.glb 구조·리그 지문 검사 (53본 이름 · 바인드 자세 지문 · 정점/인덱스 형식 · 경량화 상태 · 오프라인 의존성)
 //   ※ 채점 회귀(점수·순위)는 tests/score_regression.mjs 가 따로 담당하고, 이 파일이 아래 1b) 단계에서 실행한다(CI 는 기존처럼 node tests/ci_check.mjs 한 줄).
@@ -89,10 +89,10 @@ const s3dApp = readFileSync(path.join(ROOT, "serve3d", "js", "app.js"), "utf8");
 const appjs = readFileSync(path.join(ROOT, "js", "app.js"), "utf8");
 const playerjs = readFileSync(path.join(ROOT, "js", "player.js"), "utf8");
 const trendjs = readFileSync(path.join(ROOT, "js", "trend.js"), "utf8");
-ok(idx.includes("SwingCheck 3.15.1"), "index.html 버전이 3.15.1 이 아님");
-ok(idx.includes('<span class="s3d-ver">v3.15.1</span>'), "index.html 표준 3D 배지가 v3.15.1 이 아님");
-ok(fbjs.includes('"SwingCheck 3.15.1 (웹 PWA)"'), "feedback.js 폴백 버전이 3.15.1 이 아님");
-ok(readme.includes("SwingCheck 3.15.1"), "README 버전이 3.15.1 이 아님");
+ok(idx.includes("SwingCheck 3.15.2"), "index.html 버전이 3.15.2 이 아님");
+ok(idx.includes('<span class="s3d-ver">v3.15.2</span>'), "index.html 표준 3D 배지가 v3.15.2 이 아님");
+ok(fbjs.includes('"SwingCheck 3.15.2 (웹 PWA)"'), "feedback.js 폴백 버전이 3.15.2 이 아님");
+ok(readme.includes("SwingCheck 3.15.2"), "README 버전이 3.15.2 이 아님");
 ok(!/3\.13\.1/.test(idx + fbjs + readme), "3.13.1 잔존 문구가 있음");
 ok(idx.includes("시점 프리셋 6종"), "index.html 에 시점 프리셋 6종 문구 없음");
 ok(idx.includes("0.08×~1.0×"), "index.html 에 배속 0.08×~1.0× 문구 없음");
@@ -108,8 +108,8 @@ ok(s3dApp.includes("serve_lut.js") && existsSync(path.join(ROOT, "serve3d", "js"
 ok(s3dApp.includes("showFallback2D") && s3d.includes("inapp"), "3.14 WebGL 2D 폴백/inapp 처리 없음");
 ok(s3dApp.includes("setDrawRange") && s3dApp.includes("dprCapFor") && s3dApp.includes("_fullRib"), "3.14 리본 정적 버퍼·DPR 상한 처리 없음");
 ok(v30.includes("swingcheck:weather") && v30.includes("has-result"), "3.14 날씨 공유/데스크톱 레이아웃 훅 없음");
-ok(idx.includes("style.css?v=3.15.1") && s3d.includes("style.css?v=3.15.1") && s3d.includes("app.js?v=3.15.1"), "캐시 무효화 ?v=3.15.1 없음");
-ok(idx.includes("app.js?v=3.15.1") && idx.includes("v30.js?v=3.15.1") && v30.includes("v=3.15.1") && trendjs.includes("v=3.15.1") && !idx.includes("?v=3.14") && !idx.includes("?v=3.15\""), "3.15.1 캐시버스팅/iframe v=3.15.1 없음");
+ok(idx.includes("style.css?v=3.15.2") && s3d.includes("style.css?v=3.15.2") && s3d.includes("app.js?v=3.15.2"), "캐시 무효화 ?v=3.15.2 없음");
+ok(idx.includes("app.js?v=3.15.2") && idx.includes("v30.js?v=3.15.2") && v30.includes("v=3.15.2") && trendjs.includes("v=3.15.2") && !idx.includes("?v=3.14") && !idx.includes("?v=3.15\"") && !/v=3\.15\.1(?!\d)/.test(idx + s3d + v30 + trendjs), "3.15.2 캐시버스팅/iframe v=3.15.2 없음(또는 3.15.1 잔존)");
 // 3.15 기능 표지 — 시점 자동 잠금 비교 · 반투명 오버레이 · 마이 탭 추세/약점 드릴
 ok(idx.includes('id="cmpViewLock"') && idx.includes('id="cmpOvOpacity"') && idx.includes("id=\"cmpMode\""), "3.15 시점 잠금 토글/오버레이 슬라이더 UI 없음");
 ok(playerjs.includes("LOCK_AZ") && playerjs.includes("setViewLock") && playerjs.includes("view.lock"), "3.15 시점 자동 잠금(player.js) 없음");
@@ -136,7 +136,7 @@ ok(baseStrokeBtns === 7 && idx.includes('id="strokeSub"') && appjs.includes('"L"
 const mocap = readFileSync(path.join(ROOT, "serve3d", "js", "mocap.js"), "utf8");
 ok(mocap.includes("Catmull-Rom 3차"), "mocap.js 공 궤적 Catmull-Rom 표지 없음");
 ok(appjs.includes("loadModel") && !/prefetch|preload.*pose_landmarker/i.test(idx), "분석 모델 지연 로드 확인 실패(사전 로드 흔적)");
-notes.push("버전·문구 정합성: 3.15.1 · 프리셋 6종 · 0.08×~1.0× · 9동작 · 시점 잠금/추세/요크 표지 OK");
+notes.push("버전·문구 정합성: 3.15.2 · 프리셋 6종 · 0.08×~1.0× · 9동작 · 시점 잠금/추세/요크 표지 OK");
 
 // ── 4) 민감정보 0건 ──────────────────────────────────────────────────────────
 // 기준: 비밀값 하드코딩(토큰·개인키·비밀번호). 카카오 JavaScript 키(KAKAO_JS_KEY)는 웹 공개용 앱 키로 코드에 넣는 것이 정상 → 제외.
@@ -245,7 +245,7 @@ if (existsSync(GLB_PATH)) {
 }
 
 // ── 출력 ─────────────────────────────────────────────────────────────────────
-console.log("SwingCheck 3.15.1 CI check");
+console.log("SwingCheck 3.15.2 CI check");
 for (const n of notes) console.log("  · " + n);
 console.log("  · .bin: " + binRows.slice(0, 2).join(" | ") + " …");
 if (fails.length) {
