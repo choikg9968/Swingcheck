@@ -170,7 +170,7 @@ export function makeRig(group) {
     const m0L = new THREE.Vector3(-handRest.m0.x, handRest.m0.y, handRest.m0.z);
     const p0L = new THREE.Vector3(-handRest.p0.x, handRest.p0.y, handRest.p0.z);
     const z0L = new THREE.Vector3().crossVectors(m0L, p0L).normalize();
-    handRestL = { m0: m0L, p0: p0L, z0: z0L, fingerAxisL };
+    handRestL = { m0: m0L, p0: p0L, z0: z0L, fingerAxisL, addAxisL: {} };
     for (const f of ["index", "middle", "ring", "pinky", "thumb"]) {
       const n1 = f + "_01_l", n2 = f + "_02_l", n3 = f + "_03_l";
       if (!bones[n1] || !bones[n2] || !bones[n3]) continue;
@@ -182,6 +182,8 @@ export function makeRig(group) {
       // v3.13.1: 왼손 손가락 굽힘 축 (손바닥 쪽 + 각도 = 손바닥으로 굽힘)
       const axW = new THREE.Vector3().crossVectors(d2, p0L).normalize();
       for (const nm of [n1, n2, n3]) fingerAxisL[nm] = axW.clone().applyQuaternion(rest[nm].worldQ.clone().invert()).normalize();
+      // 3.15.1: 손가락 모음(adduct) 축 — 손바닥 법선(p0L) 둘레(os 01 관절)를 손가락 면 안에서 모은다
+      handRestL.addAxisL[n1] = p0L.clone().applyQuaternion(rest[n1].worldQ.clone().invert()).normalize();
       const inv = 1 / torsoLen;
       fingersL[f] = { names: [n1, n2, n3], L: [L1 * inv, L2 * inv, FINGER_L3[f] || L2 * inv * 0.8], rf: FINGER_RF[f] || 0.02 };
     }
@@ -218,13 +220,15 @@ export function applyLeftHand(rig, hand, w) {
 }
 
 // ── v3.13.1: 왼손 손가락 굽힘 (curl = {index:[a,b,c], ...} 도) — 손바닥 쪽으로 말린다 ──
-const _lcQx = new THREE.Quaternion();
-export function applyLeftCurl(rig, curl, w) {
+// 3.15.1: adduct = {index:도,...} 이 있으면 01 관절을 손바닥 법선 둘레로 모아 손가락을 나란히(+ = 약지쪽)
+const _lcQx = new THREE.Quaternion(), _lcQa = new THREE.Quaternion();
+export function applyLeftCurl(rig, curl, w, adduct) {
   if (!curl || !rig.handRestL || !rig.handRestL.fingerAxisL) return;
   const ww = (w === undefined) ? 1 : Math.max(0, Math.min(1, w));
   if (ww <= 1e-4) return;
   for (const f of Object.keys(curl)) {
     const ang = curl[f];
+    const ad = (adduct && adduct[f]) ? adduct[f] * Math.PI / 180 * ww : 0;
     for (let k = 0; k < 3; k++) {
       const nm = f + "_0" + (k + 1) + "_l";
       const b = rig.bones[nm];
@@ -232,6 +236,10 @@ export function applyLeftCurl(rig, curl, w) {
       if (!b || !ax) continue;
       _lcQx.setFromAxisAngle(ax, ang[k] * Math.PI / 180 * ww);
       b.quaternion.copy(rig.rest[nm].local).multiply(_lcQx);
+      if (k === 0 && ad !== 0 && rig.handRestL.addAxisL[nm]) {
+        _lcQa.setFromAxisAngle(rig.handRestL.addAxisL[nm], ad);
+        b.quaternion.multiply(_lcQa);
+      }
     }
   }
   rig.group.updateMatrixWorld(true);
@@ -453,8 +461,6 @@ export function applyLeftGrip(rig, S, butt, opts) {
   const tilt = (o.palmTilt === undefined) ? Math.acos(0.6291) : o.palmTilt;   // 51.0°
   const pL = _lg.pL.copy(p0).multiplyScalar(Math.cos(tilt)).addScaledVector(_lg.tmpA.crossVectors(Sx, p0), Math.sin(tilt));
   pL.addScaledVector(Sx, -pL.dot(Sx)).normalize();             // 손바닥 법선(축에 수직)
-  // 3.15.1: o.skipHand — 손목 방향은 호출부(요크 그립 = applyLeftHand)가 이미 세운 경우 손가락 감기만 적용
-  if (!o.skipHand) {
   const m = _lg.m.copy(Sx).multiplyScalar(COS41).addScaledVector(_lg.tmpB.crossVectors(Sx, pL), -SIN41).normalize();
   const z = _lg.z.crossVectors(m, pL).normalize();
   _lg.B0.makeBasis(hr.m0, hr.p0, hr.z0);
@@ -464,7 +470,6 @@ export function applyLeftGrip(rig, S, butt, opts) {
   const parentQ0 = hb.parent.getWorldQuaternion(_lg.parentQ0);
   hb.quaternion.slerp(_lg.qT.copy(parentQ0).invert().multiply(worldQ), w);
   hb.updateMatrixWorld(true);
-  }
   // ── 왼손 검지·엄지 감기 ──
   const flip = o.flip || {};
   const handleR = (along) => racketRadiusAt(along, scale, !!o.throat);
