@@ -121,7 +121,8 @@ ok(appjs.includes("recordTrend") && appjs.includes("phases") && appjs.includes("
 // 3.15.1 기능 표지 — 왼손 요크 그립(8동작 공통) · 포핸드 테이크백 왼팔 균형 · 마이 탭 0/1건 안내
 ok(s3dApp.includes("buildYokeWeights") && s3dApp.includes("yokePose") && s3dApp.includes("YOKE") && s3dApp.includes("yokeWeightAt"), "3.15.1 왼손 요크 그립 레이어 없음");
 ok(s3dApp.includes("leftBalancePose") && s3dApp.includes("LEFTBAL") && s3dApp.includes("hermiteKeys") && s3dApp.includes("applyLeftHand(rig, _lbHand"), "3.15.1 포핸드 왼팔 균형 레이어 없음");
-ok(s3dApp.includes("skipHand") && readFileSync(path.join(ROOT, "serve3d", "js", "rig.js"), "utf8").includes("o.skipHand"), "3.15.1 rig.js skipHand(요크 손가락 감기) 옵션 없음");
+ok(s3dApp.includes("applyLeftCurl(rig, YOKE.curl") && s3dApp.includes("YOKE.adduct") && s3dApp.includes("YOKE.mMix") && readFileSync(path.join(ROOT, "serve3d", "js", "rig.js"), "utf8").includes("addAxisL"), "3.15.1 왼손 요크 받침 손가락(applyLeftCurl 반굽힘·adduct) 옵션 없음");
+ok(s3dApp.includes("wl * (1 - yw)") && s3dApp.includes('id !== "serve" && motion.meta.leftGrip) ? buildYokeWeights'), "3.15.1 bh2 요크 받침 → 테이크백 핸들 그립 연속 블렌드 없음");
 ok(s3dApp.includes("setYoke") && s3dApp.includes("yokeInfo") && s3dApp.includes("setYokeCfg"), "3.15.1 뷰어 요크 검증 API 없음");
 ok(trendjs.includes("trend-howto") && trendjs.includes("trend-one") && trendjs.includes("한 번 더 분석하기") && trendjs.includes("분석 1회만 저장하면 추세 그래프가 열려요") && trendjs.includes("trendError"), "3.15.1 마이 탭 0/1건 안내·오류 방어 없음");
 ok(readFileSync(path.join(ROOT, "style.css"), "utf8").includes(".trend-howto") && readFileSync(path.join(ROOT, "style.css"), "utf8").includes(".trend-one"), "3.15.1 추세 빈 상태 CSS 없음");

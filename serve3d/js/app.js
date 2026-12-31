@@ -1191,22 +1191,32 @@ function ribbonSpeedNorm(speed, fk) {
 //      라켓암이 몸을 따라 조용히 정착하는 밸런스 피니시.
 // ═══════════════════════════════════════════════════════════════════════════
 // ═══════════════════════════════════════════════════════════════════════════
-// 3.15.1: 왼손 요크 그립 — 준비·유닛턴에서 왼손이 라켓 목(요크) 바깥을 감싼다
-//   세오님 실기기 캡처(2026-12-31 8311): 기존에는 왼손목이 V자 목 안쪽(along 23 cm)에 있어 손가락이
-//   목 안으로 꺾이고 손목이 과굽었다. 페더러 참조(8327)처럼 왼손을 요크(V자 상단·헤드 바로 아래)의
-//   왼쪽 목 팔 바깥으로 올리고, 손바닥·손가락이 목 바깥을 감싸 쥐며 팔꿈치가 몸 앞쪽에 편하게 열린다.
-//   · 대상: 준비 구간에서 왼손이 라켓 목을 잡는 모든 동작(투핸드 백핸드 bh2 핸들 그립·서브 토스는 제외)
+// 3.15.1: 왼손 요크 '받침' — 준비·유닛턴에서 왼손이 라켓 목(요크)을 쥐지 않고 가볍게 받친다
+//   세오님 실기기 캡처(2026-12-31 8311) → 1차 3.15.1 은 목을 위에서 감싸 쥐는 모양이라 손가락이 V자 안으로
+//   말려 기괴했다. 페더러 참조(8327) 기준 2차:
+//   · 왼팔 전완이 가슴 앞을 수평으로 가로지르고 팔꿈치는 몸 앞/왼쪽
+//   · 손목은 그립 상단 테이프(~19 cm) 바로 위 목 하단(~23 cm)에서 목 왼쪽(+X) 옆 — 손목은 전완과 거의 일직선
+//   · 손등이 앞/바깥(카메라 쪽)을 보고 손바닥이 목의 앞면~왼쪽 옆면에 부드럽게 닿는다
+//   · 검지~소지 4손가락은 나란히 모인 채 부드러운 반굽힘(C자)으로 목 앞~옆을 감싸 받치고(과하게 말지 않는다)
+//   · 엄지는 뒤/위쪽에서 목을 따라 가볍게 펴 받친다
+//   · 대상: 준비 구간에서 왼손이 라켓 목을 받치는 모든 동작 — 목 그립 7종 + 투핸드 백핸드 bh2 (bh2 는 테이크백에서 오른손 옆 핸들 그립으로 미치는듯 넘어간다). 서브 토스만 그대로.
 //   · 구간: 베이크된 왼손목이 목 범위(along 18~42 cm · 축에서 10 cm 이내)에 있는 동안 (σ 35 ms 평활)
-//   · 왼팔은 로컬 2본 IK(yokePose), 손 방향은 요크 손 프레임(applyLeftHand), 손가락은 목 팔 감기(applyLeftGrip skipHand:true)
+//   · 왼팔은 로컬 2본 IK(yokePose), 손 방향은 요크 손 프레임(applyLeftHand), 손가락은 요크 반굽힘(applyLeftCurl)
 // ═══════════════════════════════════════════════════════════════════════════
-const YOKE = { along: 0.60, xmargin: 0.069, noff: -0.050, reach: 0.992, sig: 35,
+const YOKE = {
+  along: 0.505, x: 0.122, n: -0.054,   // 손목 목표: 목 방향 위치 · 왼쪽(+X) 오프셋 · 면 법선(+N) 오프셋 (rig 단위 · 1 = 44.07 cm)
+  reach: 0.992, sig: 35,
   aMin: 0.40, aMax: 0.96, pMax: 0.22,
-  pole: [-0.55, -0.75, 0.15],   // 팔꿈치 극: 흉추 프레임 (R 오른쪽 · U 위 · F 앞) — 왼쪽·아래·앞
-  m: [-0.25, 0.90, 0.35],     // 손 방향(손목→중수골) 라켓 로컬 (X 왼쪽 · S 위 · N 면 정면)
-  p: [-0.70, 0.15, 0.70] };   // 손바닥 법선 라켓 로컬 — 목 팔 쪽을 향해 바깥에서 감싼다
+  pole: [-0.65, -0.60, 0.12],   // 팔꿈치 극: 흉추 프레임 (R 오른쪽 · U 위 · F 앞) — 왼쪽·아래·앞
+  mMix: [1, 0.15, 0, 0],        // 중수골 방향 = [전완, -qX(목 가로질러), S(위), N(앞면)] 가중 합 — 손목을 거의 곧게 이어 목 앞을 가로지른다
+  palmT: 0.045,                 // 손목 중심선 → 손바닥이 닿는 면 거리 (rig) — 손바닥은 이 거리로 목 팔에 1회 보정해 닿인다
+  curl: { index: [14, 22, 10], middle: [16, 24, 11], ring: [16, 22, 10], pinky: [14, 20, 10], thumb: [-15, -10, 0] },   // [MCP, PIP, DIP] 도 — 받침 반굽힘 C자 (엄지는 목을 따라 가볍게 폄)
+  adduct: { index: -6, middle: 6, ring: 15, pinky: 20, thumb: 0 }   // 손가락 나란히 — 손바닥 법선 둘레를 모아짐(+ = 약지쪽)
+};
+const YOKE_REST_CURL = { index: [0, 0, 0], middle: [0, 0, 0], ring: [0, 0, 0], pinky: [0, 0, 0], thumb: [0, 0, 0] };
+const YOKE_REST_ADDUCT = { index: 0, middle: 0, ring: 0, pinky: 0, thumb: 0 };
+let yokeCurlOn = false;   // 요크 반굽힘이 이번 프레임에 적용됐는지 — 끝난 뒤 손가락을 rest 로 되돌린다
 const _ykHand = { m: [0, 0, 1], p: [0, 0, 1] };
-// 요크 그립 손목의 좌우 오프셋 — 그 높이의 V자 왼쪽 목 팔 바깥면 + 손바닥 여유
-function yokeXoff(along) { return racketArmAt(along / DIM.racketScale).x * DIM.racketScale + YOKE.xmargin; }
 let yokeW = null, yokeOn = true;
 function buildYokeWeights(m) {
   const N = m.N, raw = new Float32Array(N + 1);
@@ -1240,6 +1250,7 @@ function yokeWeightAt(f) {
 const _ykS = new THREE.Vector3(), _ykN = new THREE.Vector3(), _ykX = new THREE.Vector3();
 const _ykT = new THREE.Vector3(), _ykSho = new THREE.Vector3(), _ykPole = new THREE.Vector3(), _ykU = new THREE.Vector3(), _ykR = new THREE.Vector3(), _ykF = new THREE.Vector3();
 const _ykElb = new THREE.Vector3(), _ykWr = new THREE.Vector3(), _ykDir = new THREE.Vector3();
+const _ykA = new THREE.Vector3(), _ykP = new THREE.Vector3(), _ykC = new THREE.Vector3(), _ykD = new THREE.Vector3(), _ykFd = new THREE.Vector3(), _ykPc = new THREE.Vector3();
 function yokePose(fr, w) {
   const rk = fr.racket, P = fr.nominalPts;
   if (!rk || !P || !P[11] || !P[13] || !P[15]) return 0;
@@ -1258,31 +1269,55 @@ function yokePose(fr, w) {
   const q = Math.max(-1, Math.min(1, xl / 0.22));
   const ww = w;
   if (ww <= 1e-4) return 0;
-  // 손목 목표: 요크 높이(along)의 왼쪽 목 팔 바깥면 + 손바닥 여유, 면에서 약간 뒤(-N)
+  // 손목 목표: 목 하단(along) 왼쪽(+X) 옆, 라켓 앞면 쪽(+N) — 손바닥이 목 앞면을 향하는 자리
+  //   컷 스텝 홉(liftY): 몸(리그 그룹)이 liftY 만큼 올라가는데 라켓은 안 올라간다 — IK 는 리그 그룹 프레임에서 풀리므로 대상에서 liftY 를 빼어
+  //   렌더된 손이 실제로 목에 닿게 한다.
   const T = _ykT.set(rk.butt[0], rk.butt[1], rk.butt[2])
-    .addScaledVector(S, YOKE.along).addScaledVector(X, q * yokeXoff(YOKE.along)).addScaledVector(N, YOKE.noff);
+    .addScaledVector(S, YOKE.along).addScaledVector(X, q * YOKE.x).addScaledVector(N, YOKE.n);
+  const liftY = fr.liftY || 0;
+  if (liftY) T.y -= liftY;
   const sho = _ykSho.set(P[11].x, P[11].y, P[11].z);
   const L1 = DIM.upperArm, L2 = DIM.foreArm, maxR = (L1 + L2) * YOKE.reach;
-  const dv = _ykDir.copy(T).sub(sho); const dist = dv.length();
-  if (dist > maxR) T.copy(sho).addScaledVector(dv, maxR / dist);   // 도달 한계: 손목만 당김
   // 팔꿈치 극(pole): 흉추 프레임 기준 왼쪽·아래·앞 — 팔꿈치가 몸 앞쪽에 편안하게 열린다
   const pole = _ykPole.set(0, 0, 0).addScaledVector(R, YOKE.pole[0]).addScaledVector(U, YOKE.pole[1]).addScaledVector(F, YOKE.pole[2]);
-  const ik = solveTwoBoneIK(sho, T, L1, L2, pole);
-  _ykElb.copy(ik.elbow); _ykWr.copy(T);
+  const sc = DIM.racketScale;
+  const mm = _ykDir, pp = _ykP;
+  for (let pass = 0; pass < 2; pass++) {
+    const dv = _ykFd.copy(T).sub(sho); const dist = dv.length();
+    if (dist > maxR) T.copy(sho).addScaledVector(dv, maxR / dist);   // 도달 한계: 손목만 당김
+    const ik = solveTwoBoneIK(sho, T, L1, L2, pole);
+    _ykElb.copy(ik.elbow); _ykWr.copy(T);
+    // 손 프레임: 전완을 거의 곧게 이어(손목 굽힘 최소) 목을 가로질러 오른쪽·살짝 위로
+    const fdir = _ykFd.copy(_ykWr).sub(_ykElb).normalize();
+    mm.set(0, 0, 0).addScaledVector(fdir, YOKE.mMix[0]).addScaledVector(X, -q * YOKE.mMix[1]).addScaledVector(S, YOKE.mMix[2]).addScaledVector(N, YOKE.mMix[3]).normalize();
+    // 손바닥이 닿을 목 팔: 중수골 지점(palm)의 along 위치의 왼쪽 목 팔 중심을 향해 손바닥 법선(p)
+    //   (pc 는 홀(liftY)을 되돌려 라켓과 같은 좌표에서 잰다)
+    const pc = _ykPc.copy(_ykWr).addScaledVector(mm, 0.09);
+    if (liftY) pc.y += liftY;
+    const relB = _ykD.copy(pc).sub(_ykC.set(rk.butt[0], rk.butt[1], rk.butt[2]));
+    const alRaw = relB.dot(S);
+    const alLo = (RACKET_DIM.collarEnd - 0.02) * sc, alHi = (RACKET_DIM.armY1 - 0.02) * sc;
+    const al = Math.max(alLo, Math.min(alHi, alRaw));
+    const arm = racketArmAt(al / sc);
+    const armC = _ykC.set(rk.butt[0], rk.butt[1], rk.butt[2]).addScaledVector(S, al).addScaledVector(X, q * arm.x * sc);
+    const dTo = _ykD.copy(armC).sub(pc);
+    const cur = dTo.length();
+    pp.copy(dTo).addScaledVector(mm, -dTo.dot(mm));
+    if (pp.lengthSq() < 1e-8) return 0; pp.normalize();
+    // 손바닥 면이 목 팔에 살짝 닿도록 손목을 팔 쪽으로 당긴다 (1회 보정)
+    const want = arm.r * sc + YOKE.palmT;
+    if (pass === 0 && Math.abs(cur - want) > 0.002) { T.addScaledVector(pp, cur - want); continue; }
+    break;
+  }
   const lerp3 = (q, v) => { q.x += (v.x - q.x) * ww; q.y += (v.y - q.y) * ww; q.z += (v.z - q.z) * ww; };
   lerp3(P[13], _ykElb); lerp3(P[15], _ykWr);
-  // 손끝 방향(pt19): 목 팔 방향 — applyPose hand aim 용
-  _ykDir.copy(S).addScaledVector(X, q * 0.30).addScaledVector(N, -0.16).normalize();
-  const hl = DIM.handLen;
-  lerp3(P[19], _ykT.copy(_ykWr).addScaledVector(_ykDir, hl));
-  lerp3(P[17], _ykT.copy(_ykWr).addScaledVector(_ykDir, hl * 0.8));
-  lerp3(P[21], _ykT.copy(_ykWr).addScaledVector(_ykDir, hl * 0.45));
-  // 손 프레임(중수골 방향 m · 손바닥 법선 p) — 월드 (side 로 좌우 거울)
-  const mm = _ykDir.set(0, 0, 0).addScaledVector(X, q * YOKE.m[0]).addScaledVector(S, YOKE.m[1]).addScaledVector(N, YOKE.m[2]).normalize();
-  const pp = _ykT.set(0, 0, 0).addScaledVector(X, q * YOKE.p[0]).addScaledVector(S, YOKE.p[1]).addScaledVector(N, YOKE.p[2]);
-  pp.addScaledVector(mm, -pp.dot(mm)); pp.normalize();
   _ykHand.m[0] = mm.x; _ykHand.m[1] = mm.y; _ykHand.m[2] = mm.z;
   _ykHand.p[0] = pp.x; _ykHand.p[1] = pp.y; _ykHand.p[2] = pp.z;
+  // 손끝 방향(pt19): 중수골 방향(m) — applyPose hand aim 용
+  const hl = DIM.handLen;
+  lerp3(P[19], _ykA.copy(_ykWr).addScaledVector(_ykDir, hl));
+  lerp3(P[17], _ykA.copy(_ykWr).addScaledVector(_ykDir, hl * 0.8));
+  lerp3(P[21], _ykA.copy(_ykWr).addScaledVector(_ykDir, hl * 0.45));
   return ww;
 }
 
@@ -1583,7 +1618,7 @@ function renderSceneAt(f, ui) {
   fitCamera();
   const fr = serveViewAt(f);
   let yw = 0, bw = 0;
-  if (yokeOn && yokeW && motion.meta.leftGrip && motion.meta.leftGrip.mode === "throat" && fr.racket) {
+  if (yokeOn && yokeW && motion.meta.leftGrip && fr.racket) {   // 3.15.1: 목(throat) 7동작 + 투핸드 백핸드 bh2 준비 구간
     yw = yokeWeightAt(f);
     const lb = LEFTBAL[currentStroke];
     if (lb) yw *= 1 - smootherstep01(lb.yokeEnd0, lb.yokeEnd1, f);   // 3.15.1: 포핸드는 균형 팔 레이어에 자리를 넘긴다
@@ -1594,7 +1629,8 @@ function renderSceneAt(f, ui) {
   if (fr.liftY) { rig.group.position.y += fr.liftY; rig.group.updateMatrixWorld(true); }
   applyRightHand(rig, fr.hand, null);
   if (fr.tossHand) { applyLeftHand(rig, fr.tossHand, fr.tossHand.w); applyLeftCurl(rig, SRV_TOSS.curl, fr.tossCurl === undefined ? 1 : fr.tossCurl); }   // 3.13.1: 서브 토스 왼손 손바닥 방향 + 컵 손가락
-  else applyLeftCurl(rig, null);
+  else if (yw > 1e-4) { applyLeftCurl(rig, YOKE.curl, yw, YOKE.adduct); yokeCurlOn = true; }   // 3.15.1: 요크 받침 손가락(반굽힘 C자 + 나란히)
+  else if (yokeCurlOn) { applyLeftCurl(rig, YOKE_REST_CURL, 1, YOKE_REST_ADDUCT); yokeCurlOn = false; }   // 요크 끝난 뒤 손가락을 rest 로 되돌림
   if (bw > 1e-4) applyLeftHand(rig, _lbHand, bw);   // 3.15.1: 포핸드 균형 팔 — 손바닥 아래·안쪽, 전완을 곧게 잇는 손
   if (fr.racket) {
     const Sg = _rsSg.set(fr.racket.shaft[0], fr.racket.shaft[1], fr.racket.shaft[2]).normalize();
@@ -1607,9 +1643,10 @@ function renderSceneAt(f, ui) {
       // 3.13.1: (a) 랙의 핸들~목 범위(along) 밖이면 0 — 버트 뒤·축 연장선 오탐으로 손이 홱 돌던 문제 차단
       //         (b) 시간 제로위상 평활(σ 45 ms) — 랙이 스칠 때 가중치 급변 방지
       const wl = leftGripWeightAt(f);
-      if (yw > 1e-4) {   // 3.15.1: 왼손 요크 그립 — 손 방향은 요크 프레임(applyLeftHand), 손가락은 목 팔 감기만
+      if (yw > 1e-4) {   // 3.15.1: 왼손 요크 받침 — 손 방향은 요크 프레임(applyLeftHand), 손가락은 반굽힘(applyLeftCurl, 위에서 적용)
         applyLeftHand(rig, _ykHand, yw);
-        applyLeftGrip(rig, Sg, fr.racket.butt, { weight: yw, racketScale: DIM.racketScale, throat: true, axisX: Xk, skipHand: true });
+        // 3.15.1: 투핸드 백핸드 bh2 — 요크 받침에서 테이크백 핸들 그립으로 미끄러지듯 연속 블렌드 (yw 1→0 동안 그립 가중치 0→1)
+        if (motion.meta.leftGrip.mode !== "throat" && wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl * (1 - yw), racketScale: DIM.racketScale, throat: false, axisX: Xk });
       } else if (bw > 1e-4) {   // 3.15.1: 포핸드 균형 팔 — 왼손은 연결된 팔의 편안한 손(기존 목 그립 가중치 무시)
         /* applyLeftGrip 생략 */
       } else if (wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl, racketScale: DIM.racketScale, throat: motion.meta.leftGrip.mode === "throat", axisX: Xk });
@@ -2508,8 +2545,9 @@ async function switchStroke(id) {
   motion = data.motion;
   STAGES = data.stages;
   runtimeLuts = buildRuntimeLuts(motion);   // 3.14: 런타임 보정 LUT 1회 베이크 (O(1) 조회)
-  // 3.15.1: 왼손 요크 그립 가중치 — 목(throat) 그립 7종만 (bh2 핸들 그립·서브 토스 제외)
-  yokeW = (id !== "serve" && motion.meta.leftGrip && motion.meta.leftGrip.mode === "throat") ? buildYokeWeights(motion) : null;
+  yokeCurlOn = false;
+  // 3.15.1: 왼손 요크 받침 가중치 — 서브(토스) 제외 8동작: 목 그립 7종 + 투핸드 백핸드 bh2 준비 구간(테이크백에서 핸들 그립으로 넘어간다)
+  yokeW = (id !== "serve" && motion.meta.leftGrip) ? buildYokeWeights(motion) : null;
   if (id === "serve" && motion.knots && !motion.viewHeadAtKnot) buildServeViewRibbon(motion);
   fit.frames = null; fit.cache = null;
   buildFitPoints();
