@@ -1191,31 +1191,32 @@ function ribbonSpeedNorm(speed, fk) {
 //      라켓암이 몸을 따라 조용히 정착하는 밸런스 피니시.
 // ═══════════════════════════════════════════════════════════════════════════
 // ═══════════════════════════════════════════════════════════════════════════
-// 3.15.1: 왼손 요크 '받침' — 준비·유닛턴에서 왼손이 라켓 목(요크)을 쥐지 않고 가볍게 받친다
-//   세오님 실기기 캡처(2026-12-31 8311) → 1차 3.15.1 은 목을 위에서 감싸 쥐는 모양이라 손가락이 V자 안으로
-//   말려 기괴했다. 페더러 참조(8327) 기준 2차:
-//   · 왼팔 전완이 가슴 앞을 수평으로 가로지르고 팔꿈치는 몸 앞/왼쪽
-//   · 손목은 그립 상단 테이프(~19 cm) 바로 위 목 하단(~23 cm)에서 목 왼쪽(+X) 옆 — 손목은 전완과 거의 일직선
-//   · 손등이 앞/바깥(카메라 쪽)을 보고 손바닥이 목의 앞면~왼쪽 옆면에 부드럽게 닿는다
-//   · 검지~소지 4손가락은 나란히 모인 채 부드러운 반굽힘(C자)으로 목 앞~옆을 감싸 받치고(과하게 말지 않는다)
-//   · 엄지는 뒤/위쪽에서 목을 따라 가볍게 펴 받친다
-//   · 대상: 준비 구간에서 왼손이 라켓 목을 받치는 모든 동작 — 목 그립 7종 + 투핸드 백핸드 bh2 (bh2 는 테이크백에서 오른손 옆 핸들 그립으로 비치는 듯 넘어간다). 서브 토스만 그대로.
+// 3.15.1 → 3.15.3: 왼손 요크(목) 그립 — 준비·유닛턴에서 왼손이 라켓 목을 감싸 쥔다
+//   3.15.1 2차는 페더러 참조(8327)로 손을 펴서 '받치는' 모양이었고, 세오님이 레퍼런스 동영상
+//   (2026-12-31 8420 · 54 s · 720×1280 · 29.84 fps · "그립체인지 포/백")을 주셔서 프레임 단위로 다시 맞췄다(3.15.3):
+//   · 왼손은 라켓 목 칼라(그립 상단 19.0 cm ~ V자 갈라짐 20.4 cm)를 왼쪽에서 감싼다 — 손목 21.2 cm · 목 축 왼쪽 6.0 cm · 손목 굽힘 46°
+//   · 손바닥은 목 너머(몸 반대쪽)에서 몸 쪽을 향하고(손등이 바깥), 손가락(중수골)은 전완과 따로 목을 가로질러 오른쪽(+R) 수평으로
+//   · 검지~소지 네 손가락이 칼라 오른쪽을 감아 돌아 손끝이 앞-오른쪽에 온다 (영상 1.2 s · 15.5 s · 22.0 s)
+//   · 엄지는 칼라 위 V자가 갈라지는 앞면을 가로질러 오른쪽으로 눕는다 (영상 0.5 s · 1.5 s · 15.5 s 공통)
+//   · 왼팔 전완은 왼쪽 아래에서 가슴 앞으로 올라오고 팔꿈치 96° (몸 앞·왼쪽)
+//   · 대상: 준비 구간에서 왼손이 라켓 목에 있는 모든 동작 — 목 그립 7종 + 투핸드 백핸드 bh2
+//     (bh2 는 영상 50.6 → 51.6 s 처럼 목에서 손을 떼어 오른손 위 핸들로 내려가 함께 쥔다). 서브 토스만 그대로.
 //   · 구간: 베이크된 왼손목이 목 범위(along 18~42 cm · 축에서 10 cm 이내)에 있는 동안 (σ 35 ms 평활)
-//   · 왼팔은 로컬 2본 IK(yokePose), 손 방향은 요크 손 프레임(applyLeftHand), 손가락은 요크 반굽힘(applyLeftCurl)
+//   · 왼팔은 로컬 2본 IK(yokePose), 손 방향은 요크 손 프레임(applyLeftHand), 손가락은 요크 감김(applyLeftCurl)
 // ═══════════════════════════════════════════════════════════════════════════
 const YOKE = {
-  along: 0.505, x: 0.122, n: -0.054,   // 손목 목표: 목 방향 위치 · 왼쪽(+X) 오프셋 · 면 법선(+N) 오프셋 (rig 단위 · 1 = 44.07 cm)
+  along: 0.48, x: 0.10, n: -0.05,   // 손목 목표: 목 방향 위치(3.15.3: 21.2 cm — 칼라 바로 위) · 왼쪽(+X) 오프셋 · 면 법선(+N) 오프셋 (rig 단위 · 1 = 44.07 cm)
   reach: 0.992, sig: 35,
   aMin: 0.40, aMax: 0.96, pMax: 0.22,
   pole: [-0.65, -0.60, 0.12],   // 팔꿈치 극: 흉추 프레임 (R 오른쪽 · U 위 · F 앞) — 왼쪽·아래·앞
-  mMix: [1, 0.15, 0, 0],        // 중수골 방향 = [전완, -qX(목 가로질러), S(위), N(앞면)] 가중 합 — 손목을 거의 곧게 이어 목 앞을 가로지른다
+  mMix: [0, 0.707, 0, 0.707],   // 중수골 방향 = [전완, -qX(목 가로질러 오른쪽), S(위), N(앞면)] 가중 합 — 3.15.3: 전완을 따르지 않고 목을 가로질러 오른쪽(+R) 수평(레퍼런스 영상)
   palmT: 0.045,                 // 손목 중심선 → 손바닥이 닿는 면 거리 (rig) — 손바닥은 이 거리로 목 팔에 1회 보정해 닿인다
-  curl: { index: [14, 22, 10], middle: [16, 24, 11], ring: [16, 22, 10], pinky: [14, 20, 10], thumb: [-15, -10, 0] },   // [MCP, PIP, DIP] 도 — 받침 반굽힘 C자 (엄지는 목을 따라 가볍게 폄)
-  adduct: { index: -6, middle: 6, ring: 15, pinky: 20, thumb: 0 }   // 손가락 나란히 — 손바닥 법선 둘레를 모아짐(+ = 약지쪽)
+  curl: { index: [46, 56, 32], middle: [49, 59, 34], ring: [50, 58, 33], pinky: [48, 55, 31], thumb: [25, 20, 15] },   // [MCP, PIP, DIP] 도 — 3.15.3: 칼라를 감는 네 손가락 · 앞면을 눕는 엄지(레퍼런스 영상)
+  adduct: { index: -4, middle: 4, ring: 10, pinky: 14, thumb: -45 }   // 손가락 나란히(+ = 약지쪽) · 엄지는 -45° 모아 앞면을 가로지른다
 };
 const YOKE_REST_CURL = { index: [0, 0, 0], middle: [0, 0, 0], ring: [0, 0, 0], pinky: [0, 0, 0], thumb: [0, 0, 0] };
 const YOKE_REST_ADDUCT = { index: 0, middle: 0, ring: 0, pinky: 0, thumb: 0 };
-let yokeCurlOn = false;   // 요크 반굽힘이 이번 프레임에 적용됐는지 — 끝난 뒤 손가락을 rest 로 되돌린다
+let yokeCurlOn = false;   // 요크 감김이 이번 프레임에 적용됐는지 — 끝난 뒤 손가락을 rest 로 되돌린다
 const _ykHand = { m: [0, 0, 1], p: [0, 0, 1] };
 let yokeW = null, yokeOn = true;
 function buildYokeWeights(m) {
@@ -1629,7 +1630,7 @@ function renderSceneAt(f, ui) {
   if (fr.liftY) { rig.group.position.y += fr.liftY; rig.group.updateMatrixWorld(true); }
   applyRightHand(rig, fr.hand, null);
   if (fr.tossHand) { applyLeftHand(rig, fr.tossHand, fr.tossHand.w); applyLeftCurl(rig, SRV_TOSS.curl, fr.tossCurl === undefined ? 1 : fr.tossCurl); }   // 3.13.1: 서브 토스 왼손 손바닥 방향 + 컵 손가락
-  else if (yw > 1e-4) { applyLeftCurl(rig, YOKE.curl, yw, YOKE.adduct); yokeCurlOn = true; }   // 3.15.1: 요크 받침 손가락(반굽힘 C자 + 나란히)
+  else if (yw > 1e-4) { applyLeftCurl(rig, YOKE.curl, yw, YOKE.adduct); yokeCurlOn = true; }   // 3.15.1: 요크 감김 손가락(3.15.3: 칼라를 감는 네 손가락 + 앞면을 눕는 엄지)
   else if (yokeCurlOn) { applyLeftCurl(rig, YOKE_REST_CURL, 1, YOKE_REST_ADDUCT); yokeCurlOn = false; }   // 요크 끝난 뒤 손가락을 rest 로 되돌림
   if (bw > 1e-4) applyLeftHand(rig, _lbHand, bw);   // 3.15.1: 포핸드 균형 팔 — 손바닥 아래·안쪽, 전완을 곧게 잇는 손
   if (fr.racket) {
@@ -1643,9 +1644,9 @@ function renderSceneAt(f, ui) {
       // 3.13.1: (a) 랙의 핸들~목 범위(along) 밖이면 0 — 버트 뒤·축 연장선 오탐으로 손이 홱 돌던 문제 차단
       //         (b) 시간 제로위상 평활(σ 45 ms) — 랙이 스칠 때 가중치 급변 방지
       const wl = leftGripWeightAt(f);
-      if (yw > 1e-4) {   // 3.15.1: 왼손 요크 받침 — 손 방향은 요크 프레임(applyLeftHand), 손가락은 반굽힘(applyLeftCurl, 위에서 적용)
+      if (yw > 1e-4) {   // 3.15.1: 왼손 요크 그립 — 손 방향은 요크 프레임(applyLeftHand), 손가락은 감김(applyLeftCurl, 위에서 적용)
         applyLeftHand(rig, _ykHand, yw);
-        // 3.15.1: 투핸드 백핸드 bh2 — 요크 받침에서 테이크백 핸들 그립으로 미끄러지듯 연속 블렌드 (yw 1→0 동안 그립 가중치 0→1)
+        // 3.15.1: 투핸드 백핸드 bh2 — 요크 그립에서 테이크백 핸들 그립으로 미끄러지듯 연속 블렌드 (yw 1→0 동안 그립 가중치 0→1)
         if (motion.meta.leftGrip.mode !== "throat" && wl > 1e-4) applyLeftGrip(rig, Sg, fr.racket.butt, { weight: wl * (1 - yw), racketScale: DIM.racketScale, throat: false, axisX: Xk });
       } else if (bw > 1e-4) {   // 3.15.1: 포핸드 균형 팔 — 왼손은 연결된 팔의 편안한 손(기존 목 그립 가중치 무시)
         /* applyLeftGrip 생략 */
@@ -2546,7 +2547,7 @@ async function switchStroke(id) {
   STAGES = data.stages;
   runtimeLuts = buildRuntimeLuts(motion);   // 3.14: 런타임 보정 LUT 1회 베이크 (O(1) 조회)
   yokeCurlOn = false;
-  // 3.15.1: 왼손 요크 받침 가중치 — 서브(토스) 제외 8동작: 목 그립 7종 + 투핸드 백핸드 bh2 준비 구간(테이크백에서 핸들 그립으로 넘어간다)
+  // 3.15.1: 왼손 요크 그립 가중치 — 서브(토스) 제외 8동작: 목 그립 7종 + 투핸드 백핸드 bh2 준비 구간(테이크백에서 핸들 그립으로 넘어간다)
   yokeW = (id !== "serve" && motion.meta.leftGrip) ? buildYokeWeights(motion) : null;
   if (id === "serve" && motion.knots && !motion.viewHeadAtKnot) buildServeViewRibbon(motion);
   fit.frames = null; fit.cache = null;
