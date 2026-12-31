@@ -453,6 +453,8 @@ export function applyLeftGrip(rig, S, butt, opts) {
   const tilt = (o.palmTilt === undefined) ? Math.acos(0.6291) : o.palmTilt;   // 51.0°
   const pL = _lg.pL.copy(p0).multiplyScalar(Math.cos(tilt)).addScaledVector(_lg.tmpA.crossVectors(Sx, p0), Math.sin(tilt));
   pL.addScaledVector(Sx, -pL.dot(Sx)).normalize();             // 손바닥 법선(축에 수직)
+  // 3.15.1: o.skipHand — 손목 방향은 호출부(요크 그립 = applyLeftHand)가 이미 세운 경우 손가락 감기만 적용
+  if (!o.skipHand) {
   const m = _lg.m.copy(Sx).multiplyScalar(COS41).addScaledVector(_lg.tmpB.crossVectors(Sx, pL), -SIN41).normalize();
   const z = _lg.z.crossVectors(m, pL).normalize();
   _lg.B0.makeBasis(hr.m0, hr.p0, hr.z0);
@@ -462,6 +464,7 @@ export function applyLeftGrip(rig, S, butt, opts) {
   const parentQ0 = hb.parent.getWorldQuaternion(_lg.parentQ0);
   hb.quaternion.slerp(_lg.qT.copy(parentQ0).invert().multiply(worldQ), w);
   hb.updateMatrixWorld(true);
+  }
   // ── 왼손 검지·엄지 감기 ──
   const flip = o.flip || {};
   const handleR = (along) => racketRadiusAt(along, scale, !!o.throat);

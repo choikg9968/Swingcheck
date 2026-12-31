@@ -128,7 +128,7 @@ export function drillPlan(stroke, weak) {
   else if (phase >= 5) { speed = "0.5"; speedLabel = "0.5×"; }
   const strokeLabel = (STANDARD[stroke] && STANDARD[stroke].label) || stroke;
   const phrase = (phase + 1) + "단계 " + phaseLabel(phase, stroke);
-  const query = "?inapp=1&v=3.15&stroke=" + encodeURIComponent(stroke) + "&preset=" + preset + "&stage=" + stageKey +
+  const query = "?inapp=1&v=3.15.1&stroke=" + encodeURIComponent(stroke) + "&preset=" + preset + "&stage=" + stageKey +
     "&speed=" + speed + (slowmo ? "&slowmo=1" : "") + "&play=1";
   return {
     stroke: stroke, strokeLabel: strokeLabel, preset: preset, presetLabel: presetLabel,
@@ -235,7 +235,7 @@ function scoreChartHtml(m) {
   return chartSvg({
     W: chartW(), n: m.n, xLabels: m.xLabels, yMin: yMin, yMax: top,
     yTicks: niceTicks(yMin, top, 4), yDec: 0,
-    series: [{ color: PALETTE[0], points: pts, labels: true }],
+    series: [{ color: PALETTE[0], points: pts, labels: true, r: m.n === 1 ? 6.2 : 3.8 }],
     aria: series.full + " 최근 " + m.n + "회 추이"
   });
 }
@@ -336,11 +336,17 @@ function phaseBarsHtml(m) {
 }
 
 export function trendHtml(m) {
+  // 3.15.1: 기록 0건 — "없다"로 끝내지 않고, 분석 1회만 저장하면 그래프가 열린다는 것과 그 순서를 보여 준다.
   if (m.empty) {
     return '<div class="trend-empty" id="trendEmpty">' +
       '<div class="trend-empty-ico" aria-hidden="true">📈</div>' +
-      "<b>아직 추세를 그릴 기록이 없어요</b>" +
-      "<p>스윙을 분석하면 종합 점수·단계별 점수 추이와 약점 드릴 처방이 여기에 쌓여요. 기록은 이 기기에만 저장돼요.</p>" +
+      "<b>아직 기록이 없어요 — 분석 1회만 저장하면 추세 그래프가 열려요</b>" +
+      "<p>스윙 분석이 끝나면 결과가 이 기기에 자동 저장되고, 점수 추이 그래프·단계별 점수·약점 드릴 처방이 여기에 바로 쌓여요.</p>" +
+      '<ol class="trend-howto" aria-label="추세 그래프가 열리기까지">' +
+      '<li><i>1</i><span><b>분석 › 스윙</b>에서 영상 고르기</span></li>' +
+      '<li><i>2</i><span>결과가 나오면 <b>기록 자동 저장</b></span></li>' +
+      '<li><i>3</i><span>이 카드에 <b>점수 추세·약점 드릴</b> 표시</span></li>' +
+      "</ol>" +
       '<div class="trend-empty-actions">' +
       '<button type="button" class="primary" data-trend-go="analyze">내 영상 분석하기</button>' +
       '<button type="button" class="ghost" data-trend-sample>샘플 3D 먼저 보기 ▶</button>' +
@@ -363,7 +369,9 @@ export function trendHtml(m) {
   }).join("") + "</div>";
   h += '<div class="trend-chart" id="trendScoreChart">' + scoreChartHtml(mSel) + "</div>";
   if (mSel.n === 1) {
-    h += '<p class="trend-note trend-one-note" id="trendOneNote">기록이 1회예요 — 한 번 더 분석하면 점수가 선으로 이어져요.</p>';
+    // 3.15.1: 1건 — 점 1개짜리 그래프라도 "첫 기록"임을 분명히 하고 다음 한 번을 안내한다
+    h += '<div class="trend-one" id="trendOneNote"><b>첫 기록이에요</b> — 점이 1개라 아직 선이 없어요. 분석을 한 번 더 저장하면 추세선이 이어지고 점수 변화가 보여요.' +
+      '<button type="button" class="ghost trend-one-go" data-trend-go="analyze">한 번 더 분석하기</button></div>';
   }
   h += phaseBarsHtml(mSel);
   h += "</div>";
@@ -378,7 +386,7 @@ export function trendHtml(m) {
       return '<button type="button" class="trend-chip' + (on ? " on" : "") + '" data-trend-metric="' + esc(k) + '" aria-pressed="' + (on ? "true" : "false") + '" title="' + esc(info.label) + '">' + esc(info.short || info.label) + "</button>";
     }).join("") + "</div>";
     h += '<div class="trend-chart" id="trendMetricChart">' + metricChartHtml(mSel) + "</div>";
-    if (mSel.n === 1) h += '<p class="trend-note">점이 1개예요 — 다음 기록부터 변화가 선으로 이어져요.</p>';
+    if (mSel.n === 1) h += '<p class="trend-note trend-one-metric">이 지표도 점이 1개예요 — 다음 분석부터 변화가 선으로 이어져요.</p>';
     h += "</div>";
   } else {
     h += '<div class="trend-block" id="trendMetricBlock"><div class="trend-head"><b>지표 추이</b></div>' +
@@ -391,17 +399,28 @@ export function trendHtml(m) {
 export function renderMyTrend() {
   const host = document.getElementById("myTrend");
   if (!host) return;
-  const recs = listRecords();
-  sel.stroke = sel.stroke || null;
-  const m = trendModel(recs, sel);
-  const cnt = document.getElementById("myTrendCount");
-  if (cnt) cnt.textContent = m.empty ? "기록 없음" : ("최근 " + m.n + "회 · " + m.strokeLabel);
-  if (m.empty) sel.stroke = null;
-  else {
-    sel.stroke = m.stroke; sel.scoreKey = m.scoreKey; sel.metricKey = m.metricKey;
+  let m = null;
+  try {
+    const recs = listRecords();
+    sel.stroke = sel.stroke || null;
+    m = trendModel(recs, sel);
+    const cnt = document.getElementById("myTrendCount");
+    if (cnt) cnt.textContent = m.empty ? "기록 없음" : (m.n === 1 ? ("첫 기록 1회 · " + m.strokeLabel) : ("최근 " + m.n + "회 · " + m.strokeLabel));
+    if (m.empty) sel.stroke = null;
+    else {
+      sel.stroke = m.stroke; sel.scoreKey = m.scoreKey; sel.metricKey = m.metricKey;
+    }
+    renderedW = chartW();
+    host.innerHTML = trendHtml(m);
+  } catch (e) {
+    // 3.15.1: 기록 하나가 예상 밖 형식이어도 카드가 통째로 비지 않게 — 원인 안내를 남긴다.
+    if (typeof console !== "undefined") console.warn("trend render failed", e);
+    host.innerHTML = '<div class="trend-empty" id="trendError"><div class="trend-empty-ico" aria-hidden="true">📈</div>' +
+      "<b>추세를 그리다 문제가 났어요</b><p>기록은 그대로 있어요. 기록을 새로 분석하거나 화면을 새로고침해 보세요.</p></div>";
+    const cnt = document.getElementById("myTrendCount");
+    if (cnt) cnt.textContent = "표시 오류";
+    return;
   }
-  renderedW = chartW();
-  host.innerHTML = trendHtml(m);
   // 칩 조작(같은 카드 안에서 다시 그린다)
   host.querySelectorAll("[data-trend-stroke]").forEach((b) => b.addEventListener("click", () => {
     sel.stroke = b.getAttribute("data-trend-stroke"); sel.metricKey = null; renderMyTrend();

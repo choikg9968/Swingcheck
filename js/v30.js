@@ -138,7 +138,7 @@ function scrollToEl(id) {
 }
 
 // ── v3.1 3D 서브 뷰어 (serve-3d-pro 오프라인 통합) ──────────────────────────
-const S3D_URL = "./serve3d/index.html?inapp=1&v=3.15";   // 3.14: 앱 안에서는 국문 푸터가 크레딧 — iframe 영문 크레딧 숨김(inapp)
+const S3D_URL = "./serve3d/index.html?inapp=1&v=3.15.1";   // 3.14: 앱 안에서는 국문 푸터가 크레딧 — iframe 영문 크레딧 숨김(inapp)
 
 // 3.15: 마이 탭 약점 드릴 — 이미 열린 3D 뷰어에 계획(동작·시점·단계·배속)을 적용한다.
 function applyPlanToServe3d(plan) {
@@ -171,7 +171,7 @@ function openServe3d(plan) {
   const f = document.getElementById("serve3dFrame");
   if (!v) return;
   if (f && !state.serve3dLoaded) {
-    f.src = p ? ("./serve3d/index.html" + (p.query || "?inapp=1&v=3.15&stroke=" + encodeURIComponent(p.stroke))) : S3D_URL;
+    f.src = p ? ("./serve3d/index.html" + (p.query || "?inapp=1&v=3.15.1&stroke=" + encodeURIComponent(p.stroke))) : S3D_URL;
     state.serve3dLoaded = true;
   } else if (f && p) {
     if (!applyPlanToServe3d(p)) {
